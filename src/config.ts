@@ -32,6 +32,16 @@ const TargetSchema = z.object({
   buildId: z.string().min(1).optional(),
   cdpEndpoint: z.string().url().optional(),
   startCommand: z.string().min(1).optional(),
+  uiaBackend: z.enum(["uia3", "uia2"]).default("uia3"),
+  helperCommand: z.string().min(1).optional(),
+  helperArgs: z.array(z.string()).optional(),
+  operationTimeoutMs: z.number().int().positive().max(60_000).optional(),
+  bundleId: z.string().min(1).optional(),
+  includeMenuBar: z.boolean().optional(),
+  toolkit: z.enum(["swing", "javafx"]).optional(),
+  javaHome: z.string().min(1).optional(),
+  modulePath: z.string().min(1).optional(),
+  mainClass: z.string().min(1).optional(),
 });
 
 const LimitsSchema = z
@@ -70,7 +80,10 @@ const AuthSchema = z
   .object({
     mode: z.enum(["none", "replay", "api-token", "interactive"]).default("none"),
     storageStatePath: z.string().min(1).optional(),
+    sessionStoragePath: z.string().min(1).optional(),
     tokenEnvVar: z.string().min(1).optional(),
+    loginUrl: z.string().url().optional(),
+    expectedAuthenticatedSelector: z.string().min(1).optional(),
   })
   .default({});
 
@@ -178,7 +191,93 @@ export function profileToTargetDescriptor(profileName: string, profile: ProfileC
       ? { processIdentity: profile.target.processIdentity }
       : {}),
     ...(profile.target.buildId !== undefined ? { buildId: profile.target.buildId } : {}),
+    ...(profile.target.cdpEndpoint !== undefined ? { cdpEndpoint: profile.target.cdpEndpoint } : {}),
     isRemote: isRemoteEntry(entryPoint),
+    auth: {
+      mode: profile.auth.mode,
+      ...(profile.auth.storageStatePath !== undefined ? { storageStatePath: profile.auth.storageStatePath } : {}),
+      ...(profile.auth.sessionStoragePath !== undefined
+        ? { sessionStoragePath: profile.auth.sessionStoragePath }
+        : {}),
+      ...(profile.auth.tokenEnvVar !== undefined ? { tokenEnvVar: profile.auth.tokenEnvVar } : {}),
+      ...(profile.auth.loginUrl !== undefined ? { loginUrl: profile.auth.loginUrl } : {}),
+      ...(profile.auth.expectedAuthenticatedSelector !== undefined
+        ? { expectedAuthenticatedSelector: profile.auth.expectedAuthenticatedSelector }
+        : {}),
+    },
+    evidence: {
+      outputDir: profile.evidence.outputDir,
+      screenshots: profile.evidence.screenshots,
+      screenshotMasks: profile.evidence.screenshotMasks,
+      trace: profile.evidence.trace,
+    },
+    ...(profile.target.platform === "windows"
+      ? {
+          windows: {
+            uiaBackend: profile.target.uiaBackend,
+            ...(profile.target.helperCommand !== undefined
+              ? { helperCommand: profile.target.helperCommand }
+              : {}),
+            ...(profile.target.helperArgs !== undefined
+              ? { helperArgs: profile.target.helperArgs }
+              : {}),
+            ...(profile.target.operationTimeoutMs !== undefined
+              ? { operationTimeoutMs: profile.target.operationTimeoutMs }
+              : {}),
+            ...(profile.target.startCommand !== undefined
+              ? { startCommand: profile.target.startCommand }
+              : {}),
+          },
+        }
+      : {}),
+    ...(profile.target.platform === "macos"
+      ? {
+          macos: {
+            ...(profile.target.helperCommand !== undefined
+              ? { helperCommand: profile.target.helperCommand }
+              : {}),
+            ...(profile.target.helperArgs !== undefined
+              ? { helperArgs: profile.target.helperArgs }
+              : {}),
+            ...(profile.target.operationTimeoutMs !== undefined
+              ? { operationTimeoutMs: profile.target.operationTimeoutMs }
+              : {}),
+            ...(profile.target.startCommand !== undefined
+              ? { startCommand: profile.target.startCommand }
+              : {}),
+            ...(profile.target.bundleId !== undefined ? { bundleId: profile.target.bundleId } : {}),
+            ...(profile.target.includeMenuBar !== undefined
+              ? { includeMenuBar: profile.target.includeMenuBar }
+              : {}),
+          },
+        }
+      : {}),
+    ...(profile.target.platform === "java-windows" || profile.target.platform === "java-macos"
+      ? {
+          java: {
+            ...(profile.target.toolkit !== undefined ? { toolkit: profile.target.toolkit } : {}),
+            ...(profile.target.helperCommand !== undefined
+              ? { helperCommand: profile.target.helperCommand }
+              : {}),
+            ...(profile.target.helperArgs !== undefined
+              ? { helperArgs: profile.target.helperArgs }
+              : {}),
+            ...(profile.target.operationTimeoutMs !== undefined
+              ? { operationTimeoutMs: profile.target.operationTimeoutMs }
+              : {}),
+            ...(profile.target.startCommand !== undefined
+              ? { startCommand: profile.target.startCommand }
+              : {}),
+            ...(profile.target.javaHome !== undefined ? { javaHome: profile.target.javaHome } : {}),
+            ...(profile.target.modulePath !== undefined ? { modulePath: profile.target.modulePath } : {}),
+            ...(profile.target.mainClass !== undefined ? { mainClass: profile.target.mainClass } : {}),
+            ...(profile.target.bundleId !== undefined ? { bundleId: profile.target.bundleId } : {}),
+            ...(profile.target.includeMenuBar !== undefined
+              ? { includeMenuBar: profile.target.includeMenuBar }
+              : {}),
+          },
+        }
+      : {}),
     safety: {
       confirmRemote: profile.safety.confirmRemote,
       testDataConfirmed: profile.safety.testDataConfirmed,

@@ -72,6 +72,69 @@ export interface TargetSafetyConfig {
 }
 
 /**
+ * Authentication configuration passed to an adapter session.
+ * Never embeds raw credentials.
+ */
+export interface TargetAuthConfig {
+  readonly mode: "none" | "replay" | "api-token" | "interactive";
+  readonly storageStatePath?: string;
+  readonly sessionStoragePath?: string;
+  readonly tokenEnvVar?: string;
+  readonly loginUrl?: string;
+  readonly expectedAuthenticatedSelector?: string;
+}
+
+/**
+ * Evidence and capture options for a target session.
+ */
+export interface TargetEvidenceConfig {
+  readonly outputDir: string;
+  readonly runId?: string;
+  readonly screenshots: boolean;
+  readonly screenshotMasks: readonly string[];
+  readonly trace: "off" | "on-failure" | "on";
+}
+
+/**
+ * Windows UI Automation adapter-specific options.
+ */
+export interface WindowsTargetConfig {
+  readonly uiaBackend: "uia3" | "uia2";
+  readonly helperCommand?: string;
+  readonly helperArgs?: readonly string[];
+  readonly operationTimeoutMs?: number;
+  readonly startCommand?: string;
+}
+
+/**
+ * macOS native Accessibility (AXUIElement) adapter-specific options.
+ */
+export interface MacosTargetConfig {
+  readonly helperCommand?: string;
+  readonly helperArgs?: readonly string[];
+  readonly operationTimeoutMs?: number;
+  readonly startCommand?: string;
+  readonly bundleId?: string;
+  readonly includeMenuBar?: boolean;
+}
+
+/**
+ * Java Desktop (Swing / JavaFX via macOS AX or Windows Java Access Bridge) options.
+ */
+export interface JavaTargetConfig {
+  readonly toolkit?: "swing" | "javafx";
+  readonly helperCommand?: string;
+  readonly helperArgs?: readonly string[];
+  readonly operationTimeoutMs?: number;
+  readonly startCommand?: string;
+  readonly javaHome?: string;
+  readonly modulePath?: string;
+  readonly mainClass?: string;
+  readonly bundleId?: string;
+  readonly includeMenuBar?: boolean;
+}
+
+/**
  * Target application descriptor establishing platform, identity, and boundaries.
  */
 export interface TargetDescriptor {
@@ -83,6 +146,13 @@ export interface TargetDescriptor {
   readonly allowedOrigins: readonly string[];
   readonly processIdentity?: string;
   readonly buildId?: string;
+  readonly executablePath?: string;
+  readonly cdpEndpoint?: string;
   readonly isRemote: boolean;
   readonly safety: TargetSafetyConfig;
+  readonly auth?: TargetAuthConfig;
+  readonly evidence?: TargetEvidenceConfig;
+  readonly windows?: WindowsTargetConfig;
+  readonly macos?: MacosTargetConfig;
+  readonly java?: JavaTargetConfig;
 }

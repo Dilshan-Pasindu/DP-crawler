@@ -1,4 +1,10 @@
 import type { AdapterKind, PlatformAdapter } from "../model/index.js";
+import { ElectronCdpAdapter } from "./electron/cdp.js";
+import { JavaAccessBridgeAdapter } from "./java/jab.js";
+import { MacosAxAdapter } from "./macos/ax.js";
+import { TauriWebViewAdapter } from "./tauri/tauri-adapter.js";
+import { PlaywrightWebAdapter } from "./web/playwright.js";
+import { WindowsUiaAdapter } from "./windows/uia.js";
 
 /**
  * Registry decoupling the shared brain and CLI from concrete platform adapters.
@@ -30,9 +36,15 @@ export class AdapterRegistry {
 }
 
 /**
- * Creates a default AdapterRegistry. Platform adapters are registered in Phases 2–6
- * as each platform reaches validated support.
+ * Creates the default AdapterRegistry containing validated platform adapters.
  */
 export function createDefaultRegistry(): AdapterRegistry {
-  return new AdapterRegistry();
+  const registry = new AdapterRegistry();
+  registry.register(new PlaywrightWebAdapter());
+  registry.register(new WindowsUiaAdapter());
+  registry.register(new ElectronCdpAdapter());
+  registry.register(new TauriWebViewAdapter());
+  registry.register(new MacosAxAdapter());
+  registry.register(new JavaAccessBridgeAdapter());
+  return registry;
 }

@@ -2,11 +2,22 @@
   "name": "dp-crawler",
   "version": "0.1.0",
   "description": "A safety-first, cross-platform UI crawler that discovers interactive elements, explores application behaviour, and produces evidence-backed diagnostic reports.",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.10.0",
   "engines": {
     "node": ">=24.0.0"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
   },
   "bin": {
     "dpcrawl": "./dist/cli.js"
@@ -15,17 +26,21 @@
     "build": "tsdown",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "check": "pnpm typecheck && pnpm build && pnpm test"
   },
   "dependencies": {
     "commander": "14.0.0",
     "escape-html": "1.0.3",
     "pino": "9.7.0",
+    "playwright": "1.58.2",
+    "pngjs": "7.0.0",
     "zod": "3.25.32"
   },
   "devDependencies": {
     "@types/escape-html": "1.0.4",
     "@types/node": "24.0.1",
+    "@types/pngjs": "6.0.5",
     "fast-check": "4.1.1",
     "tsdown": "0.12.7",
     "typescript": "5.8.3",
