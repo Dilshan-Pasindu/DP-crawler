@@ -1,4 +1,6 @@
 import type { AdapterKind, PlatformAdapter } from "../model/index.js";
+import { ElectronCdpAdapter } from "./electron/cdp.js";
+import { TauriWebViewAdapter } from "./tauri/tauri-adapter.js";
 import { PlaywrightWebAdapter } from "./web/playwright.js";
 import { WindowsUiaAdapter } from "./windows/uia.js";
 
@@ -38,5 +40,7 @@ export function createDefaultRegistry(): AdapterRegistry {
   const registry = new AdapterRegistry();
   registry.register(new PlaywrightWebAdapter());
   registry.register(new WindowsUiaAdapter());
+  registry.register(new ElectronCdpAdapter());
+  registry.register(new TauriWebViewAdapter());
   return registry;
 }

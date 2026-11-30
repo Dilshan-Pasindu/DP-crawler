@@ -75,13 +75,15 @@ const ERROR_TOAST_HINTS = ["something went wrong", "error", "failed", "exception
 export class WebSignalCollector {
   private readonly page: Page;
   private readonly target: TargetDescriptor;
+  private readonly closePopups: boolean;
   private windowSignals: SignalEvent[] = [];
   private preClickNotificationTexts = new Set<string>();
   private lastNavigatedUrl: string;
 
-  constructor(page: Page, target: TargetDescriptor) {
+  constructor(page: Page, target: TargetDescriptor, options?: { readonly closePopups?: boolean }) {
     this.page = page;
     this.target = target;
+    this.closePopups = options?.closePopups ?? true;
     this.lastNavigatedUrl = page.url();
   }
 
@@ -197,7 +199,9 @@ export class WebSignalCollector {
         detail: check.allowed ? `Popup opened: ${popupUrl}` : `External popup blocked: ${popupUrl}`,
         inClickedSubtree: false,
       });
-      await popup.close().catch(() => {});
+      if (this.closePopups || !check.allowed) {
+        await popup.close().catch(() => {});
+      }
     });
 
     this.page.on("framenavigated", (frame) => {

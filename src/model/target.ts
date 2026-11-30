@@ -119,6 +119,7 @@ export interface TargetDescriptor {
   readonly processIdentity?: string;
   readonly buildId?: string;
   readonly executablePath?: string;
+  readonly cdpEndpoint?: string;
   readonly isRemote: boolean;
   readonly safety: TargetSafetyConfig;
   readonly auth?: TargetAuthConfig;

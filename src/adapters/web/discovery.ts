@@ -62,7 +62,7 @@ const EXTRACT_ELEMENTS_SCRIPT = `(() => {
 
   const getContext = (el) => {
     const landmark = el.closest('main, nav, header, footer, form, dialog, [role="dialog"], [role="menu"], section');
-    const path = window.location.pathname || '/';
+    const path = window.location.protocol === 'data:' ? 'data:document' : (window.location.pathname || '/');
     if (!landmark) return path;
     const lmId = landmark.getAttribute('data-testid') || landmark.id || landmark.getAttribute('aria-label') || landmark.tagName.toLowerCase();
     return path + '#' + lmId;

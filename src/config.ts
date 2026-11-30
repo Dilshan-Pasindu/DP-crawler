@@ -185,6 +185,7 @@ export function profileToTargetDescriptor(profileName: string, profile: ProfileC
       ? { processIdentity: profile.target.processIdentity }
       : {}),
     ...(profile.target.buildId !== undefined ? { buildId: profile.target.buildId } : {}),
+    ...(profile.target.cdpEndpoint !== undefined ? { cdpEndpoint: profile.target.cdpEndpoint } : {}),
     isRemote: isRemoteEntry(entryPoint),
     auth: {
       mode: profile.auth.mode,
