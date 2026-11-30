@@ -20,12 +20,14 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
             baseURL: nil
         )
         win.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
         self.window = win
         self.webView = wv
     }
 }
 
 let app = NSApplication.shared
+app.setActivationPolicy(.regular)
 let delegate = FixtureDelegate()
 app.delegate = delegate
 app.run()

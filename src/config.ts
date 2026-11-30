@@ -36,6 +36,8 @@ const TargetSchema = z.object({
   helperCommand: z.string().min(1).optional(),
   helperArgs: z.array(z.string()).optional(),
   operationTimeoutMs: z.number().int().positive().max(60_000).optional(),
+  bundleId: z.string().min(1).optional(),
+  includeMenuBar: z.boolean().optional(),
 });
 
 const LimitsSchema = z
@@ -220,6 +222,28 @@ export function profileToTargetDescriptor(profileName: string, profile: ProfileC
               : {}),
             ...(profile.target.startCommand !== undefined
               ? { startCommand: profile.target.startCommand }
+              : {}),
+          },
+        }
+      : {}),
+    ...(profile.target.platform === "macos"
+      ? {
+          macos: {
+            ...(profile.target.helperCommand !== undefined
+              ? { helperCommand: profile.target.helperCommand }
+              : {}),
+            ...(profile.target.helperArgs !== undefined
+              ? { helperArgs: profile.target.helperArgs }
+              : {}),
+            ...(profile.target.operationTimeoutMs !== undefined
+              ? { operationTimeoutMs: profile.target.operationTimeoutMs }
+              : {}),
+            ...(profile.target.startCommand !== undefined
+              ? { startCommand: profile.target.startCommand }
+              : {}),
+            ...(profile.target.bundleId !== undefined ? { bundleId: profile.target.bundleId } : {}),
+            ...(profile.target.includeMenuBar !== undefined
+              ? { includeMenuBar: profile.target.includeMenuBar }
               : {}),
           },
         }

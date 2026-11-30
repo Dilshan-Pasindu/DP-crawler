@@ -107,6 +107,18 @@ export interface WindowsTargetConfig {
 }
 
 /**
+ * macOS native Accessibility (AXUIElement) adapter-specific options.
+ */
+export interface MacosTargetConfig {
+  readonly helperCommand?: string;
+  readonly helperArgs?: readonly string[];
+  readonly operationTimeoutMs?: number;
+  readonly startCommand?: string;
+  readonly bundleId?: string;
+  readonly includeMenuBar?: boolean;
+}
+
+/**
  * Target application descriptor establishing platform, identity, and boundaries.
  */
 export interface TargetDescriptor {
@@ -125,4 +137,5 @@ export interface TargetDescriptor {
   readonly auth?: TargetAuthConfig;
   readonly evidence?: TargetEvidenceConfig;
   readonly windows?: WindowsTargetConfig;
+  readonly macos?: MacosTargetConfig;
 }

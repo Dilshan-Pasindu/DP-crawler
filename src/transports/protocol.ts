@@ -92,6 +92,7 @@ export const AttachTargetResultSchema = z.object({
   processId: z.number().int(),
   executablePath: z.string(),
   windowTitle: z.string(),
+  bundleId: z.string().optional(),
   reason: z.string().optional(),
 });
 
