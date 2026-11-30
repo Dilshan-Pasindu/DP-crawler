@@ -20,18 +20,23 @@ jobs:
         with:
           dotnet-version: "8.0.x"
       - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install chromium
       - run: pnpm typecheck
       - run: pnpm build
       - name: Build Native Windows Helpers
+        shell: pwsh
         run: |
-          dotnet build native/windows-helper/WindowsHelper.csproj -c Release
-          dotnet build native/java-jab-helper/JavaJabHelper.csproj -c Release
+          $ErrorActionPreference = "Stop"
+          dotnet build native/windows-helper/WindowsHelper.csproj -c Release; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build native/java-jab-helper/JavaJabHelper.csproj -c Release; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build Win32, WinForms, WPF, and Tauri WebView2 Fixtures
+        shell: pwsh
         run: |
-          dotnet build fixtures/windows/Win32Fixture/Win32Fixture.csproj -c Release
-          dotnet build fixtures/windows/WinFormsFixture/WinFormsFixture.csproj -c Release
-          dotnet build fixtures/windows/WpfFixture/WpfFixture.csproj -c Release
-          dotnet build fixtures/tauri/windows-webview2/TauriWebView2Fixture.csproj -c Release
+          $ErrorActionPreference = "Stop"
+          dotnet build fixtures/windows/Win32Fixture/Win32Fixture.csproj -c Release; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build fixtures/windows/WinFormsFixture/WinFormsFixture.csproj -c Release; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build fixtures/windows/WpfFixture/WpfFixture.csproj -c Release; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build fixtures/tauri/windows-webview2/TauriWebView2Fixture.csproj -c Release; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run Unit, Transport, Safety, and Contract Tests (Non-Interactive)
         run: pnpm exec vitest run tests/unit tests/architecture tests/safety tests/contract/adapter.contract.test.ts tests/contract/windows.contract.test.ts tests/contract/tauri.contract.test.ts tests/contract/java.contract.test.ts tests/determinism/determinism.test.ts
       - name: Probe Helper Desktop Session Availability

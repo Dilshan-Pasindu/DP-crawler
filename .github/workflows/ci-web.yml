@@ -18,7 +18,8 @@ jobs:
           cache: "pnpm"
       - run: pnpm install --frozen-lockfile
       - run: pnpm --dir fixtures/electron install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright install chromium
+      - run: sudo apt-get update && sudo apt-get install -y xvfb && sudo env "PATH=$PATH" ./node_modules/.bin/playwright install-deps chromium
       - run: pnpm typecheck
       - run: pnpm build
       - run: xvfb-run -a pnpm test

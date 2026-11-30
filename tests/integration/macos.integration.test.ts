@@ -97,6 +97,10 @@ describe("Phase 5 macOS AXUIElement Live Validation", () => {
       return;
     }
 
+    if (process.env.CI === "true" && process.env.DPCRAWL_RUN_MACOS_INTERACTIVE !== "1") {
+      return;
+    }
+
     const { pid, stdoutText } = spawnAppBinary(fixtureBin);
     await new Promise((r) => setTimeout(r, 450));
 

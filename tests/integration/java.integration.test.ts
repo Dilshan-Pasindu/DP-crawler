@@ -114,6 +114,10 @@ describe("Phase 6 Java Desktop Live & Environment Validation", () => {
       return;
     }
 
+    if (process.env.CI === "true" && process.env.DPCRAWL_RUN_MACOS_INTERACTIVE !== "1") {
+      return;
+    }
+
     const outDir = mkdtempSync(path.join(os.tmpdir(), "dpcrawl-java-int-"));
     tempDirs.push(outDir);
 

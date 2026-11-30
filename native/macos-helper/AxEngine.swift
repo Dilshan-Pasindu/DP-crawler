@@ -126,7 +126,12 @@ final class AxEngine {
     func probeEnvironment() -> EnvTelemetry {
         let trusted = AXIsProcessTrusted()
         let windowList = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID)
-        let interactive = windowList != nil
+        let sessionDict = CGSessionCopyCurrentDictionary() as? [String: Any]
+        let onConsole = (sessionDict?["kCGSSessionOnConsoleKey"] as? Int ?? 0) == 1
+            || (sessionDict?["kCGSSessionOnConsoleKey"] as? Bool ?? false)
+        let screenLocked = (sessionDict?["CGSSessionScreenIsLocked"] as? Int ?? 0) == 1
+            || (sessionDict?["CGSSessionScreenIsLocked"] as? Bool ?? false)
+        let interactive = windowList != nil && onConsole && !screenLocked
         var sysinfo = utsname()
         uname(&sysinfo)
         let arch = withUnsafePointer(to: &sysinfo.machine) {
@@ -143,7 +148,7 @@ final class AxEngine {
         if !trusted {
             reason = "macOS Accessibility permission not granted (AXIsProcessTrusted() == false)"
         } else if !interactive {
-            reason = "Interactive macOS WindowServer desktop session is unavailable"
+            reason = "Interactive unlocked macOS console WindowServer session is unavailable"
         }
 
         return EnvTelemetry(

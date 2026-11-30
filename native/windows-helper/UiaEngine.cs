@@ -37,7 +37,7 @@ internal sealed class UiaEngine : IDisposable
 {
     private readonly string _backend;
     private readonly AutomationBase _automation;
-    private Application? _app;
+    private FlaUI.Core.Application? _app;
     private Window? _mainWindow;
     private int _targetPid;
     private string _executablePath = string.Empty;
@@ -71,7 +71,7 @@ internal sealed class UiaEngine : IDisposable
         }
         else if (File.Exists(entryPoint))
         {
-            _app = Application.Launch(entryPoint);
+            _app = FlaUI.Core.Application.Launch(entryPoint);
             _targetPid = _app.ProcessId;
             proc = Process.GetProcessById(_targetPid);
         }
@@ -83,7 +83,7 @@ internal sealed class UiaEngine : IDisposable
 
         if (_app is null && proc is not null)
         {
-            _app = Application.Attach(proc.Id);
+            _app = FlaUI.Core.Application.Attach(proc.Id);
             _targetPid = proc.Id;
         }
 
