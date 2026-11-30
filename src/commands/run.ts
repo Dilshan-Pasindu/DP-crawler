@@ -9,6 +9,36 @@ import { renderMarkdownReport } from "../brain/report/markdown.js";
 import { getProfile, hashConfig, loadConfigFile, profileToTargetDescriptor } from "../config.js";
 import type { CrawlReport } from "../model/index.js";
 
+export type FailOnPolicy = "none" | "new" | "any" | "high" | "critical";
+
+export function evaluateFailOnPolicy(
+  report: CrawlReport,
+  policy: FailOnPolicy = "none",
+): { readonly failed: boolean; readonly matchedCount: number; readonly reason?: string } {
+  if (policy === "none") {
+    return { failed: false, matchedCount: 0 };
+  }
+
+  const activeFindings = report.findings.filter((f) => f.status !== "FIXED_CANDIDATE");
+  let matched = activeFindings;
+  if (policy === "new") {
+    matched = activeFindings.filter((f) => f.status === "NEW" || f.status === "REVIEW_REQUIRED");
+  } else if (policy === "high") {
+    matched = activeFindings.filter((f) => f.severity === "HIGH" || f.severity === "CRITICAL");
+  } else if (policy === "critical") {
+    matched = activeFindings.filter((f) => f.severity === "CRITICAL");
+  }
+
+  if (matched.length > 0) {
+    return {
+      failed: true,
+      matchedCount: matched.length,
+      reason: `${matched.length} finding(s) matched --fail-on=${policy}`,
+    };
+  }
+  return { failed: false, matchedCount: 0 };
+}
+
 /**
  * Executes a controlled crawl (`dpcrawl run`) and writes report.json, report.html, and bugs.md.
  */
@@ -16,16 +46,37 @@ export async function runCrawlCommand(params: {
   readonly configPath: string;
   readonly profileName: string;
   readonly registry: AdapterRegistry;
+  readonly outputDirOverride?: string;
 }): Promise<{ readonly report: CrawlReport; readonly outputDir: string }> {
   const config = await loadConfigFile(params.configPath);
   const profile = getProfile(config, params.profileName);
-  const target = profileToTargetDescriptor(params.profileName, profile);
+  const baseTarget = profileToTargetDescriptor(params.profileName, profile);
+  const outputDir = params.outputDirOverride ?? profile.evidence.outputDir;
+  const target =
+    params.outputDirOverride !== undefined
+      ? {
+          ...baseTarget,
+          evidence: {
+            outputDir,
+            screenshots: baseTarget.evidence?.screenshots ?? true,
+            screenshotMasks: baseTarget.evidence?.screenshotMasks ?? [],
+            trace: baseTarget.evidence?.trace ?? "off",
+            ...(baseTarget.evidence?.runId !== undefined ? { runId: baseTarget.evidence.runId } : {}),
+          },
+        }
+      : baseTarget;
   const adapter = params.registry.require(target.adapter);
 
   let baseline: BaselineFile | undefined;
   if (profile.baselinePath !== undefined) {
     const rawBaseline = await readFile(profile.baselinePath, "utf8");
-    baseline = JSON.parse(rawBaseline) as BaselineFile;
+    try {
+      baseline = JSON.parse(rawBaseline) as BaselineFile;
+    } catch (err) {
+      throw new Error(
+        `Invalid baseline JSON at "${profile.baselinePath}": ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   const report = await runCrawl({
@@ -38,7 +89,6 @@ export async function runCrawlCommand(params: {
     ...(baseline !== undefined ? { baseline } : {}),
   });
 
-  const outputDir = profile.evidence.outputDir;
   await mkdir(outputDir, { recursive: true });
   await Promise.all([
     writeFile(path.join(outputDir, "report.json"), renderJsonReport(report), "utf8"),

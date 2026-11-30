@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { AdapterRegistry } from "../adapters/registry.js";
+import { redactStateSnapshot } from "../brain/redact.js";
 import { evaluateSafetyCoverage } from "../brain/safety.js";
 import { getProfile, loadConfigFile, profileToTargetDescriptor } from "../config.js";
 import type { StateSnapshot } from "../model/index.js";
@@ -37,7 +38,8 @@ export async function runInspectCommand(params: {
       );
     }
 
-    const snapshot = await session.discover();
+    const rawSnapshot = await session.discover();
+    const snapshot = redactStateSnapshot(rawSnapshot);
     const output: DiscoveryOutput = {
       schemaVersion: "1.0.0",
       profile: params.profileName,

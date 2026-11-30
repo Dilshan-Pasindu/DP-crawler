@@ -1,4 +1,11 @@
-import type { CrawlReport, ElementOutcomeRecord, ErrorRecord, Finding } from "../model/index.js";
+import type {
+  CrawlReport,
+  ElementOutcomeRecord,
+  ErrorRecord,
+  Finding,
+  StateSnapshot,
+  UniversalNode,
+} from "../model/index.js";
 
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const EMAIL_PATTERN = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
@@ -8,7 +15,9 @@ const BEARER_PATTERN = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 const KV_SECRET_PATTERN =
   /\b(password|passwd|pwd|secret|token|api[_-]?key|auth[_-]?token|cookie|set-cookie|authorization)\s*([:=])\s*([^\s,;]+)/gi;
 const PREFIXED_TOKEN_PATTERN = /\b(sk_live|sk_test|pk_live|pk_test|ghp|gho|ghu|xoxb|xoxp)_[A-Za-z0-9]{10,}\b/g;
-const QUERY_STRING_PATTERN = /(\bhttps?:\/\/[^\s?#]+)\?[^\s#]+/gi;
+const AWS_KEY_PATTERN = /\bAKIA[0-9A-Z]{16}\b/g;
+const PEM_KEY_PATTERN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g;
+const QUERY_STRING_PATTERN = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s?#]+)\?[^\s#]+/gi;
 
 /**
  * Redacts sensitive tokens, credentials, PII, and query strings from free text
@@ -16,9 +25,11 @@ const QUERY_STRING_PATTERN = /(\bhttps?:\/\/[^\s?#]+)\?[^\s#]+/gi;
  */
 export function redactText(input: string): string {
   return input
+    .replace(PEM_KEY_PATTERN, "[REDACTED_PRIVATE_KEY]")
     .replace(JWT_PATTERN, "[REDACTED_JWT]")
     .replace(BEARER_PATTERN, "$1 [REDACTED_TOKEN]")
     .replace(PREFIXED_TOKEN_PATTERN, "[REDACTED_API_KEY]")
+    .replace(AWS_KEY_PATTERN, "[REDACTED_AWS_KEY]")
     .replace(KV_SECRET_PATTERN, "$1$2[REDACTED]")
     .replace(QUERY_STRING_PATTERN, "$1?[REDACTED]")
     .replace(EMAIL_PATTERN, "[REDACTED_EMAIL]")
@@ -64,12 +75,38 @@ function redactFinding(finding: Finding): Finding {
     elementName: redactText(finding.elementName),
     errorSummary: redactText(finding.errorSummary),
     reproductionPath: finding.reproductionPath.map(redactText),
+    ...(finding.evidenceRef !== undefined ? { evidenceRef: redactText(finding.evidenceRef) } : {}),
+    limitations: finding.limitations.map(redactText),
     signature: {
       ...finding.signature,
       pageContext: redactText(finding.signature.pageContext),
       normalizedErrorMessage: redactText(finding.signature.normalizedErrorMessage),
       interactionContext: redactText(finding.signature.interactionContext),
     },
+  };
+}
+
+function redactUniversalNode(node: UniversalNode): UniversalNode {
+  return {
+    ...node,
+    name: redactText(node.name),
+    context: redactText(node.context),
+    ...(node.title !== undefined ? { title: redactText(node.title) } : {}),
+    ...(node.tooltip !== undefined ? { tooltip: redactText(node.tooltip) } : {}),
+    ...(node.destination !== undefined ? { destination: redactText(node.destination) } : {}),
+    ...(node.value !== undefined ? { value: redactText(node.value) } : {}),
+    children: node.children.map(redactUniversalNode),
+  };
+}
+
+/**
+ * Redacts sensitive text/attributes in a StateSnapshot before persisting discovery output.
+ */
+export function redactStateSnapshot(snapshot: StateSnapshot): StateSnapshot {
+  return {
+    ...snapshot,
+    location: redactText(snapshot.location),
+    nodes: snapshot.nodes.map(redactUniversalNode),
   };
 }
 
@@ -80,8 +117,18 @@ export function redactCrawlReport(report: CrawlReport): CrawlReport {
   return {
     ...report,
     targetEntryPoint: redactText(report.targetEntryPoint),
+    ...(report.completionReason !== undefined
+      ? { completionReason: redactText(report.completionReason) }
+      : {}),
+    safetyCoverage: {
+      ...report.safetyCoverage,
+      unavailableProtections: report.safetyCoverage.unavailableProtections.map(redactText),
+      missingRequiredProtections: report.safetyCoverage.missingRequiredProtections.map(redactText),
+    },
     elementOutcomes: report.elementOutcomes.map(redactOutcomeRecord),
     findings: report.findings.map(redactFinding),
     attributedErrors: report.attributedErrors.map(redactErrorRecord),
+    evidenceReferences: report.evidenceReferences.map(redactText),
+    limitations: report.limitations.map(redactText),
   };
 }
