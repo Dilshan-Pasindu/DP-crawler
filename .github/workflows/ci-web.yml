@@ -18,8 +18,21 @@ jobs:
           cache: "pnpm"
       - run: pnpm install --frozen-lockfile
       - run: pnpm --dir fixtures/electron install --frozen-lockfile
-      - run: pnpm exec playwright install chromium
-      - run: sudo apt-get update && sudo apt-get install -y xvfb && sudo env "PATH=$PATH" ./node_modules/.bin/playwright install-deps chromium
+      - name: Install Playwright Chromium
+        run: |
+          if ! ./node_modules/.bin/playwright install chromium > /tmp/pw-install.log 2>&1; then
+            cat /tmp/pw-install.log
+            echo "::error::$(tail -n 20 /tmp/pw-install.log | tr '\n' ' ')"
+            exit 1
+          fi
+          cat /tmp/pw-install.log
+      - name: Install Xvfb and Chromium System Deps
+        run: |
+          if ! (sudo apt-get update && sudo apt-get install -y xvfb && sudo env "PATH=$PATH" ./node_modules/.bin/playwright install-deps chromium) > /tmp/pw-deps.log 2>&1; then
+            cat /tmp/pw-deps.log
+            echo "::error::$(tail -n 20 /tmp/pw-deps.log | tr '\n' ' ')"
+            exit 1
+          fi
       - run: pnpm typecheck
       - run: pnpm build
       - run: xvfb-run -a pnpm test
