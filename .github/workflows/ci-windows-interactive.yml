@@ -22,6 +22,7 @@ jobs:
           dotnet-version: "8.0.x"
       - run: pnpm install --frozen-lockfile
       - run: dotnet build native/windows-helper/WindowsHelper.csproj -c Release
+      - run: dotnet build native/java-jab-helper/JavaJabHelper.csproj -c Release
       - run: |
           dotnet build fixtures/windows/Win32Fixture/Win32Fixture.csproj -c Release
           dotnet build fixtures/windows/WinFormsFixture/WinFormsFixture.csproj -c Release

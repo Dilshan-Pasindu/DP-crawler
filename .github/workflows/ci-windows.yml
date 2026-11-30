@@ -22,8 +22,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm build
-      - name: Build Native Windows FlaUI Helper
-        run: dotnet build native/windows-helper/WindowsHelper.csproj -c Release
+      - name: Build Native Windows Helpers
+        run: |
+          dotnet build native/windows-helper/WindowsHelper.csproj -c Release
+          dotnet build native/java-jab-helper/JavaJabHelper.csproj -c Release
       - name: Build Win32, WinForms, WPF, and Tauri WebView2 Fixtures
         run: |
           dotnet build fixtures/windows/Win32Fixture/Win32Fixture.csproj -c Release
@@ -31,7 +33,7 @@ jobs:
           dotnet build fixtures/windows/WpfFixture/WpfFixture.csproj -c Release
           dotnet build fixtures/tauri/windows-webview2/TauriWebView2Fixture.csproj -c Release
       - name: Run Unit, Transport, Safety, and Contract Tests (Non-Interactive)
-        run: pnpm exec vitest run tests/unit tests/architecture tests/safety tests/contract/adapter.contract.test.ts tests/contract/windows.contract.test.ts tests/contract/tauri.contract.test.ts tests/determinism/determinism.test.ts
+        run: pnpm exec vitest run tests/unit tests/architecture tests/safety tests/contract/adapter.contract.test.ts tests/contract/windows.contract.test.ts tests/contract/tauri.contract.test.ts tests/contract/java.contract.test.ts tests/determinism/determinism.test.ts
       - name: Probe Helper Desktop Session Availability
         run: |
           echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientProtocolVersion":"1.0.0"}}' | dotnet run --project native/windows-helper/WindowsHelper.csproj -c Release --no-build

@@ -1,5 +1,6 @@
 import type { AdapterKind, PlatformAdapter } from "../model/index.js";
 import { ElectronCdpAdapter } from "./electron/cdp.js";
+import { JavaAccessBridgeAdapter } from "./java/jab.js";
 import { MacosAxAdapter } from "./macos/ax.js";
 import { TauriWebViewAdapter } from "./tauri/tauri-adapter.js";
 import { PlaywrightWebAdapter } from "./web/playwright.js";
@@ -44,5 +45,6 @@ export function createDefaultRegistry(): AdapterRegistry {
   registry.register(new ElectronCdpAdapter());
   registry.register(new TauriWebViewAdapter());
   registry.register(new MacosAxAdapter());
+  registry.register(new JavaAccessBridgeAdapter());
   return registry;
 }

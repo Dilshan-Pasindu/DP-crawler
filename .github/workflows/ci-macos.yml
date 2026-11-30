@@ -16,10 +16,15 @@ jobs:
         with:
           node-version: "24"
           cache: "pnpm"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
       - run: pnpm install --frozen-lockfile
       - run: ./native/macos-helper/build.sh
       - run: ./fixtures/macos/build.sh
       - run: ./fixtures/tauri/macos-shell/build.sh
+      - run: ./fixtures/java/build-swing.sh
       - run: pnpm typecheck
       - run: pnpm build
-      - run: pnpm exec vitest run tests/contract/macos.contract.test.ts tests/contract/tauri.contract.test.ts tests/safety/macos-safety.test.ts tests/integration/macos.integration.test.ts tests/architecture/boundaries.test.ts
+      - run: pnpm exec vitest run tests/contract/macos.contract.test.ts tests/contract/tauri.contract.test.ts tests/contract/java.contract.test.ts tests/safety/macos-safety.test.ts tests/safety/java-safety.test.ts tests/integration/macos.integration.test.ts tests/integration/java.integration.test.ts tests/architecture/boundaries.test.ts

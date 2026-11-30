@@ -119,6 +119,22 @@ export interface MacosTargetConfig {
 }
 
 /**
+ * Java Desktop (Swing / JavaFX via macOS AX or Windows Java Access Bridge) options.
+ */
+export interface JavaTargetConfig {
+  readonly toolkit?: "swing" | "javafx";
+  readonly helperCommand?: string;
+  readonly helperArgs?: readonly string[];
+  readonly operationTimeoutMs?: number;
+  readonly startCommand?: string;
+  readonly javaHome?: string;
+  readonly modulePath?: string;
+  readonly mainClass?: string;
+  readonly bundleId?: string;
+  readonly includeMenuBar?: boolean;
+}
+
+/**
  * Target application descriptor establishing platform, identity, and boundaries.
  */
 export interface TargetDescriptor {
@@ -138,4 +154,5 @@ export interface TargetDescriptor {
   readonly evidence?: TargetEvidenceConfig;
   readonly windows?: WindowsTargetConfig;
   readonly macos?: MacosTargetConfig;
+  readonly java?: JavaTargetConfig;
 }

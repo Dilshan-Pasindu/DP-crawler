@@ -427,9 +427,9 @@ final class AxEngine {
         }
 
         if axRole == kAXStaticTextRole {
-            let staticText = rawValue ?? rawTitle ?? rawDesc ?? ""
-            if !staticText.isEmpty {
-                texts.append("\(rawIdentifier ?? "")=\(staticText)")
+            let parts = [rawValue ?? "", rawTitle ?? "", rawDesc ?? ""].filter { !$0.isEmpty }
+            if !parts.isEmpty {
+                texts.append("\(rawIdentifier ?? "")=\(parts.joined(separator: "|"))")
             }
         }
 
