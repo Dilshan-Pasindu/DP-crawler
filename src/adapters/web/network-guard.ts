@@ -160,13 +160,14 @@ export async function installNetworkGuard(
 ): Promise<void> {
   await context.route("**/*", async (route: Route) => {
     const req = route.request();
-    const check = evaluateHttpRequestSafety(req.url(), req.method(), target);
+    const rawUrl = req.url();
+    const check = evaluateHttpRequestSafety(rawUrl, req.method(), target);
     if (!check.allowed) {
       recordSignal({
         kind: "network-blocked",
         detail: check.reason,
         inClickedSubtree: false,
-        origin: safeOrigin(req.url()),
+        origin: safeOrigin(rawUrl),
         error: {
           code: "NETWORK_GUARD_BLOCKED",
           category: "safety-policy",
@@ -176,13 +177,60 @@ export async function installNetworkGuard(
           blockedBy: "safety-policy",
           blocked: true,
           blockedByCrawler: true,
-          origin: safeOrigin(req.url()),
+          origin: safeOrigin(rawUrl),
         },
       });
-      await route.abort("blockedbyclient");
+      await route.abort("blockedbyclient").catch(() => {});
       return;
     }
-    await route.continue();
+
+    if (rawUrl.startsWith("data:") || rawUrl.startsWith("blob:") || rawUrl === "about:blank") {
+      await route.continue().catch(() => {});
+      return;
+    }
+
+    try {
+      const response = await route.fetch({ maxRedirects: 0 });
+      const status = response.status();
+      const location = response.headers()["location"];
+
+      if (status >= 300 && status < 400 && location !== undefined && location.length > 0) {
+        let resolvedUrl = location;
+        try {
+          resolvedUrl = new URL(location, rawUrl).toString();
+        } catch {
+          // Leave raw location for evaluateHttpRequestSafety to reject cleanly
+        }
+        const redirectMethod = status === 307 || status === 308 ? req.method() : "GET";
+        const redirectCheck = evaluateHttpRequestSafety(resolvedUrl, redirectMethod, target);
+        if (!redirectCheck.allowed) {
+          const reason = `Redirect chain blocked: ${redirectCheck.reason}`;
+          recordSignal({
+            kind: "network-blocked",
+            detail: reason,
+            inClickedSubtree: false,
+            origin: safeOrigin(resolvedUrl),
+            error: {
+              code: "REDIRECT_BLOCKED",
+              category: "safety-policy",
+              message: reason,
+              source: "crawler",
+              initiator: "page",
+              blockedBy: "safety-policy",
+              blocked: true,
+              blockedByCrawler: true,
+              origin: safeOrigin(resolvedUrl),
+            },
+          });
+          await route.abort("blockedbyclient").catch(() => {});
+          return;
+        }
+      }
+
+      await route.fulfill({ response });
+    } catch {
+      await route.abort().catch(() => {});
+    }
   });
 
   await context.routeWebSocket("**/*", async (ws: WebSocketRoute) => {

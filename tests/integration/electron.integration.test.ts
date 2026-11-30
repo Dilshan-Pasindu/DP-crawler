@@ -25,7 +25,12 @@ async function launchExternalElectronFixture(extraEnv: Record<string, string> = 
   const cleanEnv = { ...process.env, ...extraEnv };
   delete cleanEnv.ELECTRON_RUN_AS_NODE;
 
-  const child = spawn(electronBin, [mainCjs, "--remote-debugging-port=0"], {
+  const launchArgs = [mainCjs, "--remote-debugging-port=0"];
+  if (process.platform === "linux") {
+    launchArgs.push("--no-sandbox");
+  }
+
+  const child = spawn(electronBin, launchArgs, {
     env: cleanEnv,
     stdio: ["ignore", "pipe", "pipe"],
   });
