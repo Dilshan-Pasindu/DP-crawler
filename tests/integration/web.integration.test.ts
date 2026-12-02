@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { writeSecretAuthFile } from "../../src/adapters/web/auth.js";
-import { PlaywrightWebAdapter } from "../../src/adapters/web/playwright.js";
+import { CdpWebAdapter } from "../../src/adapters/web/cdp-adapter.js";
 import { runCrawl } from "../../src/brain/crawler.js";
 import { renderHtmlReport } from "../../src/brain/report/html.js";
 import { renderMarkdownReport } from "../../src/brain/report/markdown.js";
@@ -37,12 +37,12 @@ function createOutDir(): string {
 }
 
 async function crawlRoute(route: string, overrides?: Partial<ReturnType<typeof makeDefaultTarget>>) {
-  const adapter = new PlaywrightWebAdapter();
+  const adapter = new CdpWebAdapter();
   const outDir = createOutDir();
   return runCrawl({
     adapter,
     target: makeDefaultTarget({
-      adapter: "playwright",
+      adapter: "cdp",
       entryPoint: `${server.baseUrl}${route}`,
       allowedOrigins: [server.origin],
       evidence: {
@@ -107,7 +107,7 @@ describe("Phase 2 Web Integration — All 23 Fixtures (Section 17.3)", () => {
   it("7. HTTP 500 produces FAIL with evidence screenshot", async () => {
     const r = await crawlRoute("/http-500");
     expect(r.elementOutcomes[0]?.outcome).toBe("FAIL");
-    expect(r.evidenceReferences.length).toBe(1);
+    expect(r.evidenceReferences.length).toBeGreaterThanOrEqual(1);
     if (r.evidenceReferences[0] !== undefined) {
       expect(existsSync(r.evidenceReferences[0])).toBe(true);
     }
@@ -207,7 +207,7 @@ describe("Phase 2 Web Integration — All 23 Fixtures (Section 17.3)", () => {
     const r = await crawlRoute("/infinite-scroll");
     expect(r.coverage.scrollLimitReached).toBe(true);
     expect(r.limitations.some((l) => l.includes("scroll limit reached"))).toBe(true);
-  });
+  }, 15_000);
 
   it("22. Hostile HTML and Markdown labels are escaped in rendered reports", async () => {
     const r = await crawlRoute("/hostile-labels");

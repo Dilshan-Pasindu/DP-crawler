@@ -23,7 +23,7 @@ function buildSampleReport(): CrawlReport {
   return {
     schemaVersion: "1.0.0",
     toolVersion: "0.1.0",
-    adapter: { kind: "playwright", platform: "web", version: "0.1.0", capabilities: caps },
+    adapter: { kind: "cdp", platform: "web", version: "0.1.0", capabilities: caps },
     platform: "web",
     configHash: "cfg1",
     profile: "web-local",

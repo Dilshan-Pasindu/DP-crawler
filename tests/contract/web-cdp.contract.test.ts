@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { PlaywrightWebAdapter } from "../../src/adapters/web/playwright.js";
+import { CdpWebAdapter } from "../../src/adapters/web/cdp-adapter.js";
 import { UnsupportedOperationError } from "../../src/model/index.js";
 import { startWebFixtureServer, type WebFixtureServer } from "../../fixtures/web/server.js";
 import { makeDefaultTarget } from "../helpers/mock-adapter.js";
@@ -25,17 +25,17 @@ afterAll(async () => {
   await server.close();
 });
 
-describe("PlaywrightWebAdapter contract", () => {
+describe("CdpWebAdapter contract", () => {
   it("declares accurate web capabilities and availability", async () => {
-    const adapter = new PlaywrightWebAdapter();
-    expect(adapter.info.kind).toBe("playwright");
+    const adapter = new CdpWebAdapter();
+    expect(adapter.info.kind).toBe("cdp");
     expect(adapter.info.platform).toBe("web");
     expect(adapter.info.capabilities.discovery).toBe(true);
     expect(adapter.info.capabilities.networkObservation).toBe(true);
     expect(adapter.info.capabilities.processMonitoring).toBe(false);
 
     const target = makeDefaultTarget({
-      adapter: "playwright",
+      adapter: "cdp",
       entryPoint: `${server.baseUrl}/clean`,
       allowedOrigins: [server.origin],
     });
@@ -44,11 +44,11 @@ describe("PlaywrightWebAdapter contract", () => {
   });
 
   it("opens, discovers, executes safe action, captures screenshot, and disposes cleanly", async () => {
-    const adapter = new PlaywrightWebAdapter();
+    const adapter = new CdpWebAdapter();
     const outDir = mkdtempSync(path.join(os.tmpdir(), "dpcrawl-contract-"));
     tempDirs.push(outDir);
     const target = makeDefaultTarget({
-      adapter: "playwright",
+      adapter: "cdp",
       entryPoint: `${server.baseUrl}/clean`,
       allowedOrigins: [server.origin],
       evidence: {
@@ -89,7 +89,7 @@ describe("PlaywrightWebAdapter contract", () => {
   });
 
   it("throws UnsupportedOperationError helper when explicitly constructed", () => {
-    const err = new UnsupportedOperationError("playwright", "processMonitoring");
-    expect(err.adapterKind).toBe("playwright");
+    const err = new UnsupportedOperationError("cdp", "processMonitoring");
+    expect(err.adapterKind).toBe("cdp");
   });
 });

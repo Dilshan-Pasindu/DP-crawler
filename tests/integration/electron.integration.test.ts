@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { ElectronCdpAdapter } from "../../src/adapters/electron/cdp.js";
+import { ElectronCDPAdapter } from "../../src/adapters/electron/index.js";
 import { runCrawl } from "../../src/brain/crawler.js";
 import { makeDefaultTarget } from "../helpers/mock-adapter.js";
 
@@ -22,10 +22,18 @@ async function launchExternalElectronFixture(extraEnv: Record<string, string> = 
     throw new Error(`Electron fixture binary missing at ${electronBin}`);
   }
 
-  const cleanEnv = { ...process.env, ...extraEnv };
+  const cleanEnv: NodeJS.ProcessEnv = { ...process.env, ...extraEnv, DP_ELECTRON_HEADLESS: "1" };
   delete cleanEnv.ELECTRON_RUN_AS_NODE;
 
-  const launchArgs = [mainCjs, "--remote-debugging-port=0"];
+  const launchArgs = [
+    mainCjs,
+    "--remote-debugging-port=0",
+    "--disable-gpu",
+    "--disable-software-rasterizer",
+    "--disable-dev-shm-usage",
+    "--no-first-run",
+    "--no-default-browser-check",
+  ];
   if (process.platform === "linux") {
     launchArgs.push("--no-sandbox");
   }
@@ -70,6 +78,17 @@ afterEach(async () => {
     const p = spawnedProcs.pop();
     if (p !== undefined && !p.killed) {
       p.kill("SIGTERM");
+      // Wait for process to actually exit
+      await new Promise<void>((resolve) => {
+        const timeout = setTimeout(() => {
+          if (!p.killed) p.kill("SIGKILL");
+          resolve();
+        }, 2000);
+        p.on("exit", () => {
+          clearTimeout(timeout);
+          resolve();
+        });
+      });
     }
   }
   while (tempDirs.length > 0) {
@@ -84,7 +103,7 @@ describe("Phase 4 Electron 35 Integration & Safety", () => {
     const outDir = mkdtempSync(path.join(os.tmpdir(), "dpcrawl-electron-"));
     tempDirs.push(outDir);
 
-    const adapter = new ElectronCdpAdapter();
+    const adapter = new ElectronCDPAdapter({ cdpEndpoint: wsEndpoint });
     const target = makeDefaultTarget({
       id: "electron-35-fixture",
       platform: process.platform === "win32" ? "windows" : "macos",
@@ -149,7 +168,7 @@ describe("Phase 4 Electron 35 Integration & Safety", () => {
 
   it("handles CDP disconnection cleanly when renderer window closes mid-interaction", async () => {
     const { wsEndpoint } = await launchExternalElectronFixture({ DP_ELECTRON_ROUTE: "disconnect" });
-    const adapter = new ElectronCdpAdapter();
+    const adapter = new ElectronCDPAdapter({ cdpEndpoint: wsEndpoint });
 
     const report = await runCrawl({
       adapter,
