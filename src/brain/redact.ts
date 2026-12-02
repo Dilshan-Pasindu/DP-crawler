@@ -1,8 +1,11 @@
 import type {
+  ConsoleLogEntry,
   CrawlReport,
   ElementOutcomeRecord,
   ErrorRecord,
   Finding,
+  NetworkLogEntry,
+  SessionDiagnostics,
   StateSnapshot,
   UniversalNode,
 } from "../model/index.js";
@@ -110,6 +113,36 @@ export function redactStateSnapshot(snapshot: StateSnapshot): StateSnapshot {
   };
 }
 
+function redactNetworkEntry(entry: NetworkLogEntry): NetworkLogEntry {
+  return {
+    ...entry,
+    url: redactText(entry.url),
+    ...(entry.failedReason !== undefined ? { failedReason: redactText(entry.failedReason) } : {}),
+  };
+}
+
+function redactConsoleEntry(entry: ConsoleLogEntry): ConsoleLogEntry {
+  return {
+    ...entry,
+    message: redactText(entry.message),
+    ...(entry.location !== undefined ? { location: redactText(entry.location) } : {}),
+  };
+}
+
+function redactSessionDiagnostics(diagnostics: SessionDiagnostics): SessionDiagnostics {
+  return {
+    network: diagnostics.network.map(redactNetworkEntry),
+    console: diagnostics.console.map(redactConsoleEntry),
+    ...(diagnostics.networkLogPath !== undefined
+      ? { networkLogPath: redactText(diagnostics.networkLogPath) }
+      : {}),
+    ...(diagnostics.consoleLogPath !== undefined
+      ? { consoleLogPath: redactText(diagnostics.consoleLogPath) }
+      : {}),
+    ...(diagnostics.tracePath !== undefined ? { tracePath: redactText(diagnostics.tracePath) } : {}),
+  };
+}
+
 /**
  * Redacts all untrusted and potentially sensitive fields across a CrawlReport.
  */
@@ -129,6 +162,9 @@ export function redactCrawlReport(report: CrawlReport): CrawlReport {
     findings: report.findings.map(redactFinding),
     attributedErrors: report.attributedErrors.map(redactErrorRecord),
     evidenceReferences: report.evidenceReferences.map(redactText),
+    ...(report.diagnostics !== undefined
+      ? { diagnostics: redactSessionDiagnostics(report.diagnostics) }
+      : {}),
     limitations: report.limitations.map(redactText),
   };
 }

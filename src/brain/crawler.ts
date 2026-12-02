@@ -3,6 +3,7 @@ import {
   RunBlockedError,
   type AdapterSession,
   type CompletionStatus,
+  type ConsoleLogEntry,
   type CrawlReport,
   type ElementOutcomeRecord,
   type ErrorRecord,
@@ -10,6 +11,7 @@ import {
   type FindingCategory,
   type FindingSeverity,
   type InteractionObservation,
+  type NetworkLogEntry,
   type Outcome,
   type PlatformAdapter,
   type TargetDescriptor,
@@ -26,6 +28,9 @@ import { classifyOutcome, mergeAttemptOutcomes } from "./outcome.js";
 import { redactCrawlReport, redactErrorRecord } from "./redact.js";
 import { executeWithRetry, safeRestoreState } from "./replay.js";
 import { evaluateSafety, evaluateSafetyCoverage } from "./safety.js";
+import { EvidenceStore, type EvidenceStoreConfig } from "../evidence/store.js";
+import { runLevel1Analysis, type AnalysisEngineConfig } from "./analysis/level1/index.js";
+import type { NormalizedEvent, ActionContext, ConsoleMessageEvidence, ExceptionEvidence, NetworkRequestEvidence, ScreenshotEvidence } from "../evidence/types.js";
 
 export const REPORT_SCHEMA_VERSION = "1.0.0";
 export const TOOL_VERSION = "0.1.0";
@@ -60,6 +65,8 @@ export interface CrawlOptions {
   readonly baseline?: BaselineFile;
   readonly activeProcessIdentity?: string;
   readonly clock?: CrawlClock;
+  readonly evidenceConfig?: EvidenceStoreConfig;
+  readonly analysisConfig?: AnalysisEngineConfig;
 }
 
 function selectPrimaryAction(node: UniversalNode): UIAction {
@@ -217,6 +224,19 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
   const runId = clock.generateRunId();
   const maxDurationMs = options.limits.maxRunMinutes * 60_000;
 
+  // Initialize evidence store
+  const evidenceStore = new EvidenceStore({
+    runId,
+    outputDir: options.target.evidence?.outputDir ?? "reports",
+    maxRawCdpEvents: 100000,
+    maxNormalizedEvents: 50000,
+    captureRequestBodies: options.target.evidence?.diagnostics?.captureRequestBodies ?? false,
+    captureResponseBodies: options.target.evidence?.diagnostics?.captureResponseBodies ?? false,
+    maxBodyBytes: options.target.evidence?.diagnostics?.maxBodyBytes ?? 1024 * 1024,
+    redactSensitiveData: true,
+  });
+  await evidenceStore.initialize();
+
   let session: AdapterSession | null = null;
   const coverage = new CoverageTracker();
   const outcomes: ElementOutcomeRecord[] = [];
@@ -225,6 +245,17 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
   const evidenceRefs = new Set<string>();
   const limitations: string[] = [];
   const testedOrFailedKeys = new Set<string>();
+
+  // Track action contexts for analysis
+  const actionContexts: ActionContext[] = [];
+  const normalizedEvents: NormalizedEvent[] = [];
+  const consoleMessages: ConsoleMessageEvidence[] = [];
+  const exceptions: ExceptionEvidence[] = [];
+  const networkRequests: NetworkRequestEvidence[] = [];
+
+  // Deterministic ID generator using counter only (not clock) for cross-run determinism
+  let idCounter = 0;
+  const nextId = (prefix: string) => `${prefix}_${idCounter++}`;
 
   let completionStatus: CompletionStatus = "COMPLETED";
   let completionReason: string | undefined;
@@ -240,6 +271,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
         completionReason = err.message;
         const finishedMs = clock.nowMs();
         const finishedAt = clock.isoNow();
+        await evidenceStore.finalize(options.target, options.configHash, limitations, REPORT_SCHEMA_VERSION, TOOL_VERSION);
         return redactCrawlReport({
           schemaVersion: REPORT_SCHEMA_VERSION,
           toolVersion: TOOL_VERSION,
@@ -280,6 +312,11 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
         `Unavailable safety protections: ${safetyCoverage.unavailableProtections.join(", ")}`,
       );
     }
+
+    // Check for enhanced screenshot capability
+    const hasEnhancedScreenshots =
+      activeSession.adapterInfo.capabilities.screenshots &&
+      typeof activeSession.captureScreenshotEvidence === "function";
 
     if (!safetyCoverage.fullCoverage) {
       completionStatus = "RUN_BLOCKED";
@@ -338,6 +375,19 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
       }
       enqueueSnapshot(initialSnapshot.nodes, initialSnapshot.location, 0, [initialSnapshot.location], false);
 
+      // Capture initial screenshot if enhanced screenshots available
+      if (hasEnhancedScreenshots && options.target.evidence?.screenshotConfig?.initial !== false) {
+        const screenshot = await activeSession.captureScreenshotEvidence!({
+          targetId: options.target.id,
+          captureMode: "initial",
+          url: initialSnapshot.location,
+        });
+        if (screenshot) {
+          await evidenceStore.recordScreenshot(screenshot);
+          evidenceRefs.add(screenshot.filePath);
+        }
+      }
+
       let interactionsUsed = 0;
 
       while (queue.size() > 0) {
@@ -383,6 +433,38 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
           continue;
         }
 
+        // Create action context for correlation
+        const actionId = `action_${interactionsUsed}_${idCounter++}`;
+        const actionContext: ActionContext = {
+          runId,
+          actionId,
+          targetId: options.target.id,
+          elementId: item.node.key,
+          actionType: item.action.type,
+          actionParams: { ...item.action },
+          startedAt: clock.isoNow(),
+          urlBefore: item.node.context,
+          dispatchState: "not-dispatched",
+        };
+        actionContexts.push(actionContext);
+
+        // Write action to evidence store
+        await evidenceStore.writeActionContext(actionContext);
+
+        // Capture before-action screenshot
+        if (hasEnhancedScreenshots && options.target.evidence?.screenshotConfig?.beforeAction !== false) {
+          const screenshot = await activeSession.captureScreenshotEvidence!({
+            actionId,
+            targetId: options.target.id,
+            captureMode: "before-action",
+            url: item.node.context,
+          });
+          if (screenshot) {
+            await evidenceStore.recordScreenshot(screenshot);
+            evidenceRefs.add(screenshot.filePath);
+          }
+        }
+
         interactionsUsed += 1;
         const retryResult = await executeWithRetry({
           session: activeSession,
@@ -390,6 +472,17 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
           action: item.action,
           maxRetries: options.limits.maxElementRetries,
         });
+
+        // Update action context - create new object with updated fields
+        const updatedActionContext: ActionContext = {
+          ...actionContext,
+          dispatchedAt: clock.isoNow(),
+          dispatchState: "dispatched",
+        };
+        // Replace in array
+        const idx = actionContexts.findIndex((a) => a.actionId === actionId);
+        if (idx >= 0) actionContexts[idx] = updatedActionContext;
+        await evidenceStore.writeActionContext(updatedActionContext);
 
         const observation = correlateSignals(item.node.key, retryResult.execution);
         for (const err of observation.attributedErrors) {
@@ -404,9 +497,25 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
           evidenceRef === undefined &&
           activeSession.adapterInfo.capabilities.screenshots
         ) {
-          const captured = await activeSession.captureScreenshot(item.node.key);
-          if (captured !== null) {
-            evidenceRef = captured;
+          // Use enhanced screenshot on error if available
+          if (hasEnhancedScreenshots && options.target.evidence?.screenshotConfig?.onError !== false) {
+            const screenshot = await activeSession.captureScreenshotEvidence!({
+              actionId,
+              targetId: options.target.id,
+              captureMode: "error-context",
+              url: item.node.context,
+            });
+            if (screenshot) {
+              await evidenceStore.recordScreenshot(screenshot);
+              evidenceRefs.add(screenshot.filePath);
+              evidenceRef = screenshot.filePath;
+            }
+          } else {
+            // Fallback to basic screenshot
+            const captured = await activeSession.captureScreenshot(item.node.key);
+            if (captured !== null) {
+              evidenceRef = captured;
+            }
           }
         }
         if (evidenceRef !== undefined) {
@@ -474,6 +583,20 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
           findings.push(maybeFinding);
         }
 
+        // Capture after-action screenshot
+        if (hasEnhancedScreenshots && options.target.evidence?.screenshotConfig?.afterAction !== false) {
+          const screenshot = await activeSession.captureScreenshotEvidence!({
+            actionId,
+            targetId: options.target.id,
+            captureMode: "after-action",
+            url: item.node.context,
+          });
+          if (screenshot) {
+            await evidenceStore.recordScreenshot(screenshot);
+            evidenceRefs.add(screenshot.filePath);
+          }
+        }
+
         // Rediscover if meaningful state/navigation reaction occurred
         let revealedNewQueueItems = false;
         if (observation.changeDetected && item.depth < options.limits.maxDepth) {
@@ -530,6 +653,17 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
             }
           }
         }
+
+        // Update action context completion - create new object with updated fields
+        const completedActionContext: ActionContext = {
+          ...actionContext,
+          completedAt: clock.isoNow(),
+          urlAfter: item.node.context,
+        };
+        // Replace in array
+        const completeIdx = actionContexts.findIndex((a) => a.actionId === actionId);
+        if (completeIdx >= 0) actionContexts[completeIdx] = completedActionContext;
+        await evidenceStore.writeActionContext(completedActionContext);
       }
 
       // Never silently discard remaining queued elements when a limit stops exploration
@@ -551,8 +685,201 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
       }
     }
 
+    const hasFailures = outcomes.some((o) => o.outcome === "FAIL" || o.outcome === "RESTORE_FAILED");
+    const diagnostics =
+      typeof activeSession.collectDiagnostics === "function"
+        ? await activeSession.collectDiagnostics({ hasFailures }).catch(() => null)
+        : null;
+    if (diagnostics?.tracePath !== undefined) {
+      evidenceRefs.add(diagnostics.tracePath);
+    }
+
+    // Collect and write diagnostics to evidence store
+    if (diagnostics) {
+      const hasBlockedRequests = diagnostics.network.some((n) => n.blockedBySafetyGuard);
+      // Convert console logs to ConsoleMessageEvidence
+      for (const entry of diagnostics.console) {
+        const isSafetyBlockNoise =
+          entry.message.includes("WebSocket connection blocked by DP Crawler safety policy") ||
+          entry.message.includes("ERR_BLOCKED_BY_CLIENT") ||
+          (hasBlockedRequests &&
+            (entry.message.includes("ERR_FAILED") ||
+              entry.message.includes("Failed to load resource") ||
+              entry.message.includes("Failed to fetch")));
+        if (isSafetyBlockNoise) {
+          continue;
+        }
+        const msg: ConsoleMessageEvidence = {
+          messageId: nextId("console"),
+          runId,
+          targetId: options.target.id,
+          type: entry.level === "pageerror" ? "error" : entry.level,
+          text: entry.message,
+          timestamp: clock.isoNow(),
+          monotonicTimestamp: clock.nowMs(),
+        };
+        consoleMessages.push(msg);
+        await evidenceStore.writeConsoleMessage(msg);
+      }
+
+      // Convert network logs to NetworkRequestEvidence
+      for (const entry of diagnostics.network) {
+        if (entry.blockedBySafetyGuard) {
+          continue;
+        }
+        if (entry.status === 404 && entry.url.endsWith("/favicon.ico")) {
+          continue;
+        }
+        const net: any = {
+          requestId: nextId("net"),
+          runId,
+          targetId: options.target.id,
+          request: {
+            url: entry.url,
+            method: entry.method,
+            resourceType: entry.resourceType,
+            headers: {},
+            timestamp: clock.isoNow(),
+            monotonicTimestamp: clock.nowMs(),
+          },
+        };
+        if (entry.status !== undefined) {
+          net.response = {
+            status: entry.status,
+            statusText: "",
+            mimeType: "",
+            headers: {},
+            encodedDataLength: 0,
+            fromCache: false,
+            fromServiceWorker: false,
+            timestamp: clock.isoNow(),
+            monotonicTimestamp: clock.nowMs(),
+          };
+        }
+        if (!entry.ok && entry.failedReason) {
+          net.failure = {
+            errorText: entry.failedReason,
+            classification: "unknown",
+            canceled: false,
+          };
+        }
+        networkRequests.push(net);
+        await evidenceStore.writeNetworkRequest(net);
+      }
+
+      // Note: Exceptions would need to be collected from signals during crawl
+      // For now, they're captured in console logs as pageerror
+    }
+
     const finishedMs = clock.nowMs();
     const finishedAt = clock.isoNow();
+
+    // Finalize evidence store
+    const manifest = await evidenceStore.finalize(
+      options.target,
+      options.configHash,
+      limitations,
+      REPORT_SCHEMA_VERSION,
+      TOOL_VERSION
+    );
+
+    // Run Level 1 analysis if enabled
+    let analysisFindings: import("./analysis/level1/types.js").AnalysisFinding[] = [];
+    if (options.target.evidence?.analysis?.level1?.enabled !== false) {
+      try {
+        // Convert collected data to normalized events for analysis
+        const analysisNormalizedEvents: NormalizedEvent[] = [];
+
+        // Add console messages as normalized events
+        for (const msg of consoleMessages) {
+          analysisNormalizedEvents.push({
+            diagnosticId: msg.messageId,
+            runId: msg.runId,
+            targetId: msg.targetId,
+            timestamp: msg.timestamp,
+            monotonicTimestamp: msg.monotonicTimestamp,
+            category: "console",
+            severity: msg.type === "error" ? "error" : msg.type === "warning" ? "warning" : "info",
+            source: "application",
+            summary: msg.text,
+            rawEvidenceId: msg.messageId,
+          });
+        }
+
+        // Add network requests as normalized events
+        for (const net of networkRequests) {
+          analysisNormalizedEvents.push({
+            diagnosticId: net.requestId,
+            runId: net.runId,
+            targetId: net.targetId,
+            timestamp: net.request.timestamp,
+            monotonicTimestamp: net.request.monotonicTimestamp,
+            category: "network",
+            severity: net.failure ? "error" : net.response && net.response.status >= 400 ? "error" : "info",
+            source: "application",
+            summary: `${net.request.method} ${net.request.url} ${net.response?.status ?? "failed"}`,
+            rawEvidenceId: net.requestId,
+            detail: net,
+          });
+        }
+
+        const analysisResult = await runLevel1Analysis(
+          analysisNormalizedEvents,
+          actionContexts,
+          consoleMessages,
+          exceptions,
+          networkRequests,
+          {
+            runId,
+            targetId: options.target.id,
+            configHash: options.configHash,
+            profile: options.profile,
+            startedAt,
+            finishedAt,
+          },
+          options.analysisConfig
+        );
+        analysisFindings = analysisResult.findings;
+      } catch (err) {
+        limitations.push(`Level 1 analysis failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    // Convert analysis findings to standard findings
+    for (const af of analysisFindings) {
+      const confidenceMap = { low: "LOW", medium: "MEDIUM", high: "HIGH" } as const;
+      const finding: any = {
+        id: af.ruleId + "_" + nextId("analysis").split("_").slice(-2).join("_"),
+        category: af.category,
+        severity: af.severity,
+        status: "NEW",
+        targetId: options.target.id,
+        elementKey: af.relatedActionIds[0] ?? "unknown",
+        elementName: "",
+        elementRole: "",
+        identityConfidence: "MEDIUM",
+        outcome: "FAIL",
+        reproductionPath: af.relatedActionIds,
+        errorSummary: af.title,
+        attributionConfidence: confidenceMap[af.confidence],
+        confirmed: false,
+        limitations: af.limitations,
+        signature: {
+          category: af.category,
+          elementKey: af.relatedActionIds[0] ?? "unknown",
+          targetId: options.target.id,
+          pageContext: "",
+          errorClassification: af.ruleId,
+          normalizedErrorMessage: af.title,
+          interactionContext: af.relatedActionIds.join(", "),
+        },
+      };
+      if (af.evidenceRefs.length > 0) {
+        finding.evidenceRef = af.evidenceRefs[0];
+      }
+      findings.push(finding);
+    }
+
     const baselineComparison = compareWithBaseline({
       findings,
       baseline: options.baseline,
@@ -579,6 +906,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
       findings: baselineComparison.findings,
       attributedErrors: allErrors,
       evidenceReferences: [...evidenceRefs],
+      ...(diagnostics !== null ? { diagnostics } : {}),
       limitations: [...new Set(limitations)],
       operational: {
         runId,

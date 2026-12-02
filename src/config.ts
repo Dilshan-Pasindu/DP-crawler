@@ -5,7 +5,7 @@ import type { AdapterKind, Platform, TargetDescriptor } from "./model/index.js";
 
 const PlatformSchema = z.enum(["web", "windows", "macos", "java-windows", "java-macos"]);
 const AdapterKindSchema = z.enum([
-  "playwright",
+  "cdp",
   "electron-cdp",
   "tauri-webview",
   "windows-uia",
@@ -87,12 +87,67 @@ const AuthSchema = z
   })
   .default({});
 
+const ScreenshotSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    initial: z.boolean().default(true),
+    beforeAction: z.boolean().default(true),
+    afterAction: z.boolean().default(true),
+    onError: z.boolean().default(true),
+    fullPage: z.boolean().default(false),
+    elementRegion: z.boolean().default(true),
+    redactSensitiveRegions: z.boolean().default(true),
+    quality: z.number().int().min(1).max(100).default(85),
+    format: z.enum(["png", "jpeg"]).default("png"),
+  })
+  .default({});
+
+const DiagnosticsSchema = z
+  .object({
+    console: z.boolean().default(true),
+    exceptions: z.boolean().default(true),
+    network: z.boolean().default(true),
+    navigation: z.boolean().default(true),
+    websocketMetadata: z.boolean().default(true),
+    captureRequestBodies: z.boolean().default(false),
+    captureResponseBodies: z.boolean().default(false),
+    maxBodyBytes: z.number().int().nonnegative().default(1024 * 1024),
+  })
+  .default({});
+
+const AnalysisSchema = z
+  .object({
+    level1: z
+      .object({
+        enabled: z.boolean().default(true),
+        minConfidence: z.enum(["low", "medium", "high"]).default("low"),
+        enabledRules: z.array(z.string()).default([]),
+        disabledRules: z.array(z.string()).default([]),
+      })
+      .default({}),
+    level2: z
+      .object({
+        enabled: z.boolean().default(false),
+        provider: z.string().default("openai-compatible"),
+        model: z.string().default("gpt-4o"),
+        sendScreenshots: z.boolean().default(false),
+        sendDomSnapshots: z.boolean().default(false),
+        sendNetworkBodies: z.boolean().default(false),
+        maxEvidenceBytes: z.number().int().positive().default(200000),
+        timeoutSeconds: z.number().int().positive().default(60),
+      })
+      .default({}),
+  })
+  .default({});
+
 const EvidenceSchema = z
   .object({
     trace: z.enum(["off", "on-failure", "on"]).default("off"),
-    screenshots: z.boolean().default(true),
+    screenshots: ScreenshotSchema,
     screenshotMasks: z.array(z.string()).default([]),
     outputDir: z.string().min(1).default("reports"),
+    diagnostics: DiagnosticsSchema,
+    analysis: AnalysisSchema,
   })
   .default({});
 
@@ -128,7 +183,7 @@ export type CrawlerConfig = z.infer<typeof ConfigSchema>;
 function defaultAdapterForPlatform(platform: Platform): AdapterKind {
   switch (platform) {
     case "web":
-      return "playwright";
+      return "cdp";
     case "windows":
       return "windows-uia";
     case "macos":
@@ -207,9 +262,48 @@ export function profileToTargetDescriptor(profileName: string, profile: ProfileC
     },
     evidence: {
       outputDir: profile.evidence.outputDir,
-      screenshots: profile.evidence.screenshots,
+      screenshots: profile.evidence.screenshots.enabled,
       screenshotMasks: profile.evidence.screenshotMasks,
       trace: profile.evidence.trace,
+      screenshotConfig: {
+        initial: profile.evidence.screenshots.initial,
+        beforeAction: profile.evidence.screenshots.beforeAction,
+        afterAction: profile.evidence.screenshots.afterAction,
+        onError: profile.evidence.screenshots.onError,
+        fullPage: profile.evidence.screenshots.fullPage,
+        elementRegion: profile.evidence.screenshots.elementRegion,
+        redactSensitiveRegions: profile.evidence.screenshots.redactSensitiveRegions,
+        quality: profile.evidence.screenshots.quality,
+        format: profile.evidence.screenshots.format,
+      },
+      diagnostics: {
+        console: profile.evidence.diagnostics.console,
+        exceptions: profile.evidence.diagnostics.exceptions,
+        network: profile.evidence.diagnostics.network,
+        navigation: profile.evidence.diagnostics.navigation,
+        websocketMetadata: profile.evidence.diagnostics.websocketMetadata,
+        captureRequestBodies: profile.evidence.diagnostics.captureRequestBodies,
+        captureResponseBodies: profile.evidence.diagnostics.captureResponseBodies,
+        maxBodyBytes: profile.evidence.diagnostics.maxBodyBytes,
+      },
+      analysis: {
+        level1: {
+          enabled: profile.evidence.analysis.level1.enabled,
+          minConfidence: profile.evidence.analysis.level1.minConfidence,
+          enabledRules: profile.evidence.analysis.level1.enabledRules,
+          disabledRules: profile.evidence.analysis.level1.disabledRules,
+        },
+        level2: {
+          enabled: profile.evidence.analysis.level2.enabled,
+          provider: profile.evidence.analysis.level2.provider,
+          model: profile.evidence.analysis.level2.model,
+          sendScreenshots: profile.evidence.analysis.level2.sendScreenshots,
+          sendDomSnapshots: profile.evidence.analysis.level2.sendDomSnapshots,
+          sendNetworkBodies: profile.evidence.analysis.level2.sendNetworkBodies,
+          maxEvidenceBytes: profile.evidence.analysis.level2.maxEvidenceBytes,
+          timeoutSeconds: profile.evidence.analysis.level2.timeoutSeconds,
+        },
+      },
     },
     ...(profile.target.platform === "windows"
       ? {

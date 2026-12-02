@@ -57,6 +57,55 @@ export function renderHtmlReport(report: CrawlReport): string {
     .map((p) => `<li>${escapeHtml(p)}</li>`)
     .join("");
   const limitationsHtml = report.limitations.map((l) => `<li>${escapeHtml(l)}</li>`).join("");
+  const evidenceHtml =
+    report.evidenceReferences.length > 0
+      ? `<ul>${report.evidenceReferences.map((e) => `<li><code>${escapeHtml(e)}</code></li>`).join("")}</ul>`
+      : "<p>No evidence files recorded.</p>";
+  const networkEntries = report.diagnostics?.network ?? [];
+  const consoleEntries = report.diagnostics?.console ?? [];
+  const isNetworkFailure = (n: (typeof networkEntries)[number]): boolean =>
+    (n.status !== undefined && n.status >= 400) || n.failedReason !== undefined || n.blockedBySafetyGuard;
+  const failingNetworkRows = networkEntries
+    .filter(isNetworkFailure)
+    .map(
+      (n) =>
+        `<tr><td><code>${escapeHtml(n.method)}</code></td><td>${escapeHtml(n.status !== undefined ? String(n.status) : "ERR")}</td><td>${escapeHtml(n.resourceType)}</td><td><code>${escapeHtml(n.url)}</code></td><td>${escapeHtml(n.blockedBySafetyGuard ? `Blocked by safety guard: ${n.failedReason ?? "policy"}` : (n.failedReason ?? ""))}</td></tr>`,
+    )
+    .join("\n");
+  const allNetworkRows = networkEntries
+    .map(
+      (n) =>
+        `<tr><td><code>${escapeHtml(n.method)}</code></td><td>${escapeHtml(n.status !== undefined ? String(n.status) : "ERR")}</td><td>${escapeHtml(n.resourceType)}</td><td><code>${escapeHtml(n.url)}</code></td><td>${escapeHtml(n.failedReason ?? (n.status !== undefined && n.status < 400 ? "ok" : "error"))}</td></tr>`,
+    )
+    .join("\n");
+  const consoleRows = consoleEntries
+    .map(
+      (c) =>
+        `<tr><td><span class="badge">${escapeHtml(c.level)}</span></td><td><code>${escapeHtml(c.location ?? "")}</code></td><td>${escapeHtml(c.message)}</td></tr>`,
+    )
+    .join("\n");
+  const diagnosticsHtml =
+    report.diagnostics !== undefined
+      ? `<h2>Network &amp; Console Diagnostics</h2>
+  <div class="card">
+    <p><strong>Network requests:</strong> ${networkEntries.length} total, ${networkEntries.filter(isNetworkFailure).length} error/failed/blocked | <strong>Console logs:</strong> ${consoleEntries.length} entries</p>
+    ${
+      failingNetworkRows
+        ? `<h3>Failed / Error / Blocked Network Requests</h3><table><thead><tr><th>Method</th><th>Status</th><th>Type</th><th>URL</th><th>Detail</th></tr></thead><tbody>${failingNetworkRows}</tbody></table>`
+        : "<p>No failed or error HTTP requests.</p>"
+    }
+    ${
+      consoleRows
+        ? `<h3>Console &amp; Runtime Errors / Warnings</h3><table><thead><tr><th>Level</th><th>Location</th><th>Message</th></tr></thead><tbody>${consoleRows}</tbody></table>`
+        : "<p>No console errors or warnings recorded.</p>"
+    }
+    ${
+      allNetworkRows
+        ? `<details style="margin-top:0.75rem;"><summary><strong>All Network Requests (${networkEntries.length})</strong></summary><div class="details-body"><table><thead><tr><th>Method</th><th>Status</th><th>Type</th><th>URL</th><th>Result</th></tr></thead><tbody>${allNetworkRows}</tbody></table></div></details>`
+        : ""
+    }
+  </div>`
+      : "";
 
   return `<!doctype html>
 <html lang="en">
@@ -107,6 +156,11 @@ export function renderHtmlReport(report: CrawlReport): string {
 
   <h2>Findings (${report.findings.length})</h2>
   ${findingsHtml}
+
+  <h2>Evidence Artifacts (${report.evidenceReferences.length})</h2>
+  <div class="card">${evidenceHtml}</div>
+
+  ${diagnosticsHtml}
 
   <h2>Blocked &amp; Untested Elements (${blockedOrUntested.length})</h2>
   ${blockedHtml}

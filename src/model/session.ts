@@ -4,6 +4,30 @@ import type { SignalEvent } from "./outcome.js";
 import type { UniversalNode } from "./universal-node.js";
 
 /**
+ * Screenshot evidence metadata
+ */
+export interface ScreenshotEvidence {
+  readonly evidenceId: string;
+  readonly runId: string;
+  readonly actionId?: string;
+  readonly targetId: string;
+  readonly pageId?: string;
+  readonly frameId?: string;
+  readonly capturedAt: string;
+  readonly url?: string;
+  readonly viewport?: { readonly width: number; readonly height: number };
+  readonly deviceScaleFactor?: number;
+  readonly captureMode: "viewport" | "full-page" | "element-region" | "error-context" | "before-action" | "after-action" | "checkpoint" | "initial";
+  readonly redactionApplied: boolean;
+  readonly redactionRegions?: readonly { readonly selector: string; readonly reason: string }[];
+  readonly sha256: string;
+  readonly filePath: string;
+  readonly width: number;
+  readonly height: number;
+  readonly format: "png" | "jpeg";
+}
+
+/**
  * Individual safety protection status reported by the active adapter and engine.
  */
 export interface SafetyProtection {
@@ -74,6 +98,45 @@ export class RunBlockedError extends Error {
 }
 
 /**
+ * Individual network request/response entry captured during a session.
+ */
+export interface NetworkLogEntry {
+  readonly method: string;
+  readonly url: string;
+  readonly resourceType: string;
+  readonly status?: number;
+  readonly ok: boolean;
+  readonly sameOrigin: boolean;
+  readonly failedReason?: string;
+  readonly blockedBySafetyGuard: boolean;
+}
+
+/**
+ * Console error/warning or uncaught exception entry captured during a session.
+ */
+export interface ConsoleLogEntry {
+  readonly level: "error" | "warning" | "pageerror";
+  readonly message: string;
+  readonly sameOrigin: boolean;
+  readonly location?: string;
+}
+
+/**
+ * Redacted session-level network, console, and trace diagnostics.
+ */
+export interface SessionDiagnostics {
+  readonly network: readonly NetworkLogEntry[];
+  readonly console: readonly ConsoleLogEntry[];
+  readonly networkLogPath?: string;
+  readonly consoleLogPath?: string;
+  readonly tracePath?: string;
+}
+
+export interface CollectDiagnosticsOptions {
+  readonly hasFailures: boolean;
+}
+
+/**
  * Controlled adapter session representing a single target inspection/crawl context.
  */
 export interface AdapterSession {
@@ -102,13 +165,32 @@ export interface AdapterSession {
 
   /**
    * Captures a redacted/masked screenshot reference when supported.
+   * @deprecated Use captureScreenshotEvidence for enhanced metadata
    */
   captureScreenshot(label: string): Promise<string | null>;
+
+  /**
+   * Captures a screenshot with full metadata for evidence pipeline.
+   * Optional - adapters that don't support enhanced screenshots can omit this.
+   */
+  captureScreenshotEvidence?(options: {
+    readonly actionId?: string;
+    readonly targetId: string;
+    readonly captureMode: ScreenshotEvidence["captureMode"];
+    readonly url?: string;
+    readonly element?: UniversalNode;
+    readonly maskSelectors?: readonly string[];
+  }): Promise<ScreenshotEvidence | null>;
 
   /**
    * Restores the application to its baseline entry state without clicking destructive UI controls.
    */
   restoreState(): Promise<{ readonly ok: boolean; readonly reason?: string }>;
+
+  /**
+   * Optional hook to finalize trace archives and return redacted session network/console logs.
+   */
+  collectDiagnostics?(options: CollectDiagnosticsOptions): Promise<SessionDiagnostics | null>;
 
   /**
    * Disposes all underlying browser/process resources cleanly.

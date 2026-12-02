@@ -57,11 +57,11 @@ export async function runCrawlCommand(params: {
       ? {
           ...baseTarget,
           evidence: {
+            ...baseTarget.evidence,
             outputDir,
             screenshots: baseTarget.evidence?.screenshots ?? true,
             screenshotMasks: baseTarget.evidence?.screenshotMasks ?? [],
             trace: baseTarget.evidence?.trace ?? "off",
-            ...(baseTarget.evidence?.runId !== undefined ? { runId: baseTarget.evidence.runId } : {}),
           },
         }
       : baseTarget;
@@ -94,6 +94,9 @@ export async function runCrawlCommand(params: {
     writeFile(path.join(outputDir, "report.json"), renderJsonReport(report), "utf8"),
     writeFile(path.join(outputDir, "report.html"), renderHtmlReport(report), "utf8"),
     writeFile(path.join(outputDir, "bugs.md"), renderMarkdownReport(report), "utf8"),
+    ...(report.diagnostics !== undefined
+      ? [writeFile(path.join(outputDir, "diagnostics.json"), JSON.stringify(report.diagnostics, null, 2), "utf8")]
+      : []),
   ]);
 
   return { report, outputDir };

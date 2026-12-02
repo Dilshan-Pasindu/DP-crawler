@@ -2,7 +2,7 @@ import type { UIAction } from "./actions.js";
 import type { AdapterInfo } from "./capabilities.js";
 import type { Finding } from "./finding.js";
 import type { ErrorRecord, InteractionObservation, Outcome } from "./outcome.js";
-import type { SafetyCoverageReport } from "./session.js";
+import type { SafetyCoverageReport, SessionDiagnostics } from "./session.js";
 import type { Platform, TestEnvVerificationLevel } from "./target.js";
 import type { IdentityConfidence } from "./universal-node.js";
 
@@ -74,6 +74,7 @@ export interface CrawlReport {
   readonly findings: readonly Finding[];
   readonly attributedErrors: readonly ErrorRecord[];
   readonly evidenceReferences: readonly string[];
+  readonly diagnostics?: SessionDiagnostics;
   readonly limitations: readonly string[];
   readonly operational: OperationalMetadata;
 }

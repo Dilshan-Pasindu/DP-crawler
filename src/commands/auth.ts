@@ -1,5 +1,5 @@
 import path from "node:path";
-import { chromium } from "playwright";
+import { CDPBrowser } from "../adapters/web/cdp/browser.js";
 import { captureInteractiveWebAuth } from "../adapters/web/auth.js";
 import { getProfile, loadConfigFile, profileToTargetDescriptor } from "../config.js";
 
@@ -22,7 +22,7 @@ export async function runAuthCommand(params: {
     const sessionStorageOut =
       profile.auth.sessionStoragePath ?? path.join("auth", `${params.profileName}.session.json`);
 
-    const browser = await chromium.launch({ headless: false });
+    const browser = await CDPBrowser.launch({ headless: false });
     try {
       await captureInteractiveWebAuth({
         browser,

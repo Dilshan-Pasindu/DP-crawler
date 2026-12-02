@@ -54,6 +54,12 @@ export interface UniversalNode {
   readonly identityConfidence: IdentityConfidence;
   readonly discoverySources: readonly DiscoverySource[];
 
+  /**
+   * True if the original discovery layer indicated weak identity (e.g., missing stable ID/name).
+   * Used to prevent confidence upgrades from other discovery sources.
+   */
+  readonly weakIdentityHint?: boolean;
+
   readonly children: readonly UniversalNode[];
   readonly ref: NodeRef;
 }

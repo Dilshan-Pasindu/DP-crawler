@@ -18,7 +18,14 @@ export type FindingCategory =
   | "flaky-control"
   | "obscured-control"
   | "dead-control"
-  | "restore-failure";
+  | "restore-failure"
+  | "console-error"
+  | "http-error"
+  | "navigation-failure"
+  | "network-failure"
+  | "repeated-failure"
+  | "capability-failure"
+  | "javascript-exception";
 
 /**
  * Canonical, timestamp-free fields used to compute a deterministic findingId.

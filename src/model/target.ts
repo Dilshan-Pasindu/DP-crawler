@@ -14,7 +14,7 @@ export type Platform =
  * Adapter implementation identifiers.
  */
 export type AdapterKind =
-  | "playwright"
+  | "cdp"
   | "electron-cdp"
   | "tauri-webview"
   | "windows-uia"
@@ -93,6 +93,45 @@ export interface TargetEvidenceConfig {
   readonly screenshots: boolean;
   readonly screenshotMasks: readonly string[];
   readonly trace: "off" | "on-failure" | "on";
+  readonly screenshotConfig?: {
+    readonly initial: boolean;
+    readonly beforeAction: boolean;
+    readonly afterAction: boolean;
+    readonly onError: boolean;
+    readonly fullPage: boolean;
+    readonly elementRegion: boolean;
+    readonly redactSensitiveRegions: boolean;
+    readonly quality: number;
+    readonly format: "png" | "jpeg";
+  };
+  readonly diagnostics?: {
+    readonly console: boolean;
+    readonly exceptions: boolean;
+    readonly network: boolean;
+    readonly navigation: boolean;
+    readonly websocketMetadata: boolean;
+    readonly captureRequestBodies: boolean;
+    readonly captureResponseBodies: boolean;
+    readonly maxBodyBytes: number;
+  };
+  readonly analysis?: {
+    readonly level1: {
+      readonly enabled: boolean;
+      readonly minConfidence: "low" | "medium" | "high";
+      readonly enabledRules: readonly string[];
+      readonly disabledRules: readonly string[];
+    };
+    readonly level2: {
+      readonly enabled: boolean;
+      readonly provider: string;
+      readonly model: string;
+      readonly sendScreenshots: boolean;
+      readonly sendDomSnapshots: boolean;
+      readonly sendNetworkBodies: boolean;
+      readonly maxEvidenceBytes: number;
+      readonly timeoutSeconds: number;
+    };
+  };
 }
 
 /**
@@ -148,6 +187,7 @@ export interface TargetDescriptor {
   readonly buildId?: string;
   readonly executablePath?: string;
   readonly cdpEndpoint?: string;
+  readonly v8InspectorEndpoint?: string;
   readonly isRemote: boolean;
   readonly safety: TargetSafetyConfig;
   readonly auth?: TargetAuthConfig;

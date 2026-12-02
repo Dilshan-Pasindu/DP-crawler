@@ -5,12 +5,17 @@ import { pino } from "pino";
 import { createDefaultRegistry, type AdapterRegistry } from "./adapters/registry.js";
 import { TOOL_VERSION } from "./brain/crawler.js";
 import { runAcceptCommand } from "./commands/accept.js";
+import { runAnalyzeCommand } from "./commands/analyze.js";
 import { runAuthCommand } from "./commands/auth.js";
+import { runCapabilitiesCommand } from "./commands/capabilities.js";
+import { runCompareCommand } from "./commands/compare.js";
 import { runDoctorCommand } from "./commands/doctor.js";
 import { runEnrichCommand } from "./commands/enrich.js";
 import { runInspectCommand } from "./commands/inspect.js";
 import { evaluateFailOnPolicy, runCrawlCommand, type FailOnPolicy } from "./commands/run.js";
+import { runReportCommand } from "./commands/report.js";
 import { runScenarioCommand } from "./commands/scenario.js";
+import { runValidateCommand } from "./commands/validate.js";
 import type { EnrichmentProviderKind } from "./enrichment/types.js";
 
 const logger = pino({
@@ -197,6 +202,62 @@ export function createCli(registry: AdapterRegistry = createDefaultRegistry()): 
         );
       },
     );
+
+  program
+    .command("validate")
+    .description("Validate configuration file without running a crawl")
+    .requiredOption("--config <file>", "Path to configuration file")
+    .action(async (opts: { config: string }) => {
+      const res = await runValidateCommand(opts.config);
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+      if (!res.ok) process.exitCode = 1;
+    });
+
+  program
+    .command("capabilities")
+    .description("Inspect supported adapter capabilities and availability")
+    .option("--adapter <kind>", "Specific adapter to check")
+    .action(async (opts: { adapter?: string }) => {
+      const res = await runCapabilitiesCommand(registry, opts.adapter as any);
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+      if (res.adapters.some((a) => !a.available)) process.exitCode = 1;
+    });
+
+  program
+    .command("report")
+    .description("Regenerate HTML/JSON reports from saved evidence")
+    .requiredOption("--run <dir>", "Path to run evidence directory")
+    .option("--out <dir>", "Output directory for regenerated reports")
+    .option("--format <formats...>", "Output formats", ["html", "json", "markdown"])
+    .action(async (opts: { run: string; out?: string; format: string[] }) => {
+      const res = await runReportCommand(opts.run, opts.out, opts.format as any);
+      process.stdout.write(`${JSON.stringify({ ok: res.ok, outputDir: res.outputDir, errors: res.errors }, null, 2)}\n`);
+      if (!res.ok) process.exitCode = 1;
+    });
+
+  program
+    .command("analyze")
+    .description("Re-run Level 1/2 analysis on saved evidence")
+    .requiredOption("--run <dir>", "Path to run evidence directory")
+    .requiredOption("--out <dir>", "Output directory for analysis results")
+    .option("--level <levels...>", "Analysis levels to run", ["level1"])
+    .action(async (opts: { run: string; out: string; level: string[] }) => {
+      const res = await runAnalyzeCommand(opts.run, opts.out, opts.level as any);
+      process.stdout.write(`${JSON.stringify({ ok: res.ok, outputDir: res.outputDir, errors: res.errors }, null, 2)}\n`);
+      if (!res.ok) process.exitCode = 1;
+    });
+
+  program
+    .command("compare")
+    .description("Compare two runs (baseline vs current) for regressions")
+    .requiredOption("--baseline <dir>", "Path to baseline run evidence directory")
+    .requiredOption("--current <dir>", "Path to current run evidence directory")
+    .requiredOption("--out <dir>", "Output directory for comparison results")
+    .action(async (opts: { baseline: string; current: string; out: string }) => {
+      const res = await runCompareCommand(opts.baseline, opts.current, opts.out);
+      process.stdout.write(`${JSON.stringify({ ok: res.ok, outputDir: res.outputDir, summary: res.summary, errors: res.errors }, null, 2)}\n`);
+      if (!res.ok) process.exitCode = 1;
+    });
 
   return program;
 }
