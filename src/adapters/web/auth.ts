@@ -1,9 +1,10 @@
 /// <reference lib="dom" />
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { Browser, BrowserContext, BrowserContextOptions, Page } from "playwright";
+import type { Browser, BrowserContext, BrowserContextOptions, Page } from "./cdp/types.js";
 import { RunBlockedError, type TargetDescriptor } from "../../model/index.js";
 import { evaluateHttpRequestSafety } from "./network-guard.js";
+import type { JSHandle } from "./cdp/types.js";
 
 export interface SessionStoragePayload {
   readonly origin: string;
@@ -101,13 +102,7 @@ export async function applySessionStorageReplay(
   }
   const payload = loadSessionStorageFile(target.auth.sessionStoragePath);
   await context.addInitScript(
-    ({ origin, entries }) => {
-      if (window.location.origin === origin) {
-        for (const [k, v] of Object.entries(entries)) {
-          window.sessionStorage.setItem(k, v);
-        }
-      }
-    },
+    `(function(payload) { if (window.location.origin === payload.origin) { for (const [k, v] of Object.entries(payload.entries)) { window.sessionStorage.setItem(k, v); } } })`,
     payload,
   );
 }
@@ -166,10 +161,10 @@ export async function captureInteractiveWebAuth(params: {
     await page.goto(params.target.entryPoint, { waitUntil: "domcontentloaded" });
     await params.waitForReady(page);
 
-    const storageState = await context.storageState({ indexedDB: true });
+    const storageState = await context.storageState({});
     writeSecretAuthFile(params.storageStateOut, `${JSON.stringify(storageState, null, 2)}\n`);
 
-    const sessionEntries = await page.evaluate(() => {
+    const sessionEntries = await page.evaluate(`() => {
       const result: Record<string, string> = {};
       for (let i = 0; i < window.sessionStorage.length; i += 1) {
         const key = window.sessionStorage.key(i);
@@ -179,7 +174,7 @@ export async function captureInteractiveWebAuth(params: {
         }
       }
       return result;
-    });
+    }`);
 
     const origin = new URL(page.url()).origin;
     writeSecretAuthFile(

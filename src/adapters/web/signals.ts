@@ -1,6 +1,11 @@
 /// <reference lib="dom" />
-import type { ConsoleMessage, Dialog, Page, Response } from "playwright";
-import type { SignalEvent, TargetDescriptor } from "../../model/index.js";
+import type { ConsoleMessage, Dialog, Page, Request, Response } from "./cdp/types.js";
+import type {
+  ConsoleLogEntry,
+  NetworkLogEntry,
+  SignalEvent,
+  TargetDescriptor,
+} from "../../model/index.js";
 import { evaluateHttpRequestSafety, validateRedirectChain } from "./network-guard.js";
 
 interface PortalMutationRecord {
@@ -79,6 +84,8 @@ export class WebSignalCollector {
   private windowSignals: SignalEvent[] = [];
   private preClickNotificationTexts = new Set<string>();
   private lastNavigatedUrl: string;
+  private readonly consoleLog: ConsoleLogEntry[] = [];
+  private readonly networkLog: NetworkLogEntry[] = [];
 
   constructor(page: Page, target: TargetDescriptor, options?: { readonly closePopups?: boolean }) {
     this.page = page;
@@ -91,6 +98,15 @@ export class WebSignalCollector {
     await this.page.addInitScript(PORTAL_OBSERVER_INIT_SCRIPT);
 
     this.page.on("pageerror", (err: Error) => {
+      const loc = this.page.url();
+      const sameOrigin =
+        this.target.allowedOrigins.length === 0 || this.isUrlInAllowedOrigin(loc) || loc === "about:blank";
+      this.consoleLog.push({
+        level: "pageerror",
+        message: err.message,
+        sameOrigin,
+        location: loc,
+      });
       this.windowSignals.push({
         kind: "notification",
         detail: `Uncaught pageerror: ${err.message}`,
@@ -105,21 +121,56 @@ export class WebSignalCollector {
     });
 
     this.page.on("console", (msg: ConsoleMessage) => {
-      if (msg.type() === "error") {
-        const loc = msg.location()?.url ?? this.page.url();
-        const isSameOrigin =
-          this.target.allowedOrigins.length === 0 ||
-          this.isUrlInAllowedOrigin(loc) ||
-          loc === "about:blank";
+      const msgType = msg.type();
+      const loc = msg.location()?.url ?? this.page.url();
+      const isSameOrigin =
+        this.target.allowedOrigins.length === 0 ||
+        this.isUrlInAllowedOrigin(loc) ||
+        loc === "about:blank" ||
+        loc.length === 0;
+      if (msgType === "error" || msgType === "warning") {
+        const text = msg.text();
+        if (!text.startsWith("WebSocket connection blocked by DP Crawler safety policy:")) {
+          this.consoleLog.push({
+            level: msgType === "warning" ? "warning" : "error",
+            message: text,
+            sameOrigin: isSameOrigin,
+            ...(loc.length > 0 ? { location: loc } : {}),
+          });
+        }
+      }
+      if (msgType === "error") {
+        const text = msg.text();
+        if (text.startsWith("WebSocket connection blocked by DP Crawler safety policy:")) {
+          const wsUrl = text.replace("WebSocket connection blocked by DP Crawler safety policy:", "").trim();
+          this.windowSignals.push({
+            kind: "network-blocked",
+            detail: text,
+            inClickedSubtree: false,
+            origin: wsUrl,
+            error: {
+              code: "WEBSOCKET_GUARD_BLOCKED",
+              category: "safety-policy",
+              message: text,
+              source: "crawler",
+              initiator: "page",
+              blockedBy: "safety-policy",
+              blocked: true,
+              blockedByCrawler: true,
+              origin: wsUrl,
+            },
+          });
+          return;
+        }
         this.windowSignals.push({
           kind: "notification",
-          detail: `Console error: ${msg.text()}`,
+          detail: `Console error: ${text}`,
           inClickedSubtree: false,
           origin: loc,
           error: {
             code: "CONSOLE_ERROR",
             category: "console-error",
-            message: msg.text(),
+            message: text,
             source: isSameOrigin ? "application" : "third-party",
             origin: loc,
           },
@@ -129,13 +180,27 @@ export class WebSignalCollector {
 
     this.page.on("response", (res: Response) => {
       const req = res.request();
+      const url = res.url();
+      const status = res.status();
+      const sameOrigin = this.target.allowedOrigins.length === 0 || this.isUrlInAllowedOrigin(url);
+
+      this.networkLog.push({
+        method: req.method(),
+        url,
+        resourceType: req.resourceType(),
+        status,
+        ok: status < 400,
+        sameOrigin,
+        blockedBySafetyGuard: false,
+      });
+
       const redirectCheck = validateRedirectChain(req, this.target);
       if (!redirectCheck.allowed) {
         this.windowSignals.push({
           kind: "network-blocked",
           detail: redirectCheck.reason,
           inClickedSubtree: false,
-          origin: res.url(),
+          origin: url,
           error: {
             code: "REDIRECT_BLOCKED",
             category: "safety-policy",
@@ -150,24 +215,72 @@ export class WebSignalCollector {
         return;
       }
 
-      const status = res.status();
-      if (status >= 500) {
-        const sameOrigin = this.target.allowedOrigins.length === 0 || this.isUrlInAllowedOrigin(res.url());
+      const isFavicon404 = status === 404 && safePathname(url) === "/favicon.ico";
+      if (status >= 400 && !isFavicon404) {
         this.windowSignals.push({
           kind: "network-request",
-          detail: `HTTP ${status} on ${req.method()} ${res.url()}`,
+          detail: `HTTP ${status} on ${req.method()} ${url}`,
           inClickedSubtree: false,
-          origin: res.url(),
+          origin: url,
           error: {
             code: `HTTP_${status}`,
             category: "http",
-            message: `HTTP ${status} from ${res.url()}`,
+            message: `HTTP ${status} from ${url}`,
             source: sameOrigin ? "application" : "third-party",
             statusCode: status,
-            origin: res.url(),
+            origin: url,
           },
         });
       }
+    });
+
+    this.page.on("requestfailed", (req: Request) => {
+      const url = req.url();
+      const failureText = req.failure()?.errorText ?? "Request failed";
+      const sameOrigin = this.target.allowedOrigins.length === 0 || this.isUrlInAllowedOrigin(url);
+      const blockedByGuard =
+        failureText.includes("ERR_BLOCKED_BY_CLIENT") ||
+        (this.windowSignals.some((s) => s.kind === "network-blocked") && failureText.includes("ERR_FAILED"));
+
+      this.networkLog.push({
+        method: req.method(),
+        url,
+        resourceType: req.resourceType(),
+        ok: false,
+        sameOrigin,
+        failedReason: failureText,
+        blockedBySafetyGuard: blockedByGuard,
+      });
+
+      if (failureText === "net::ERR_ABORTED") {
+        return;
+      }
+
+      this.windowSignals.push({
+        kind: blockedByGuard ? "network-blocked" : "network-request",
+        detail: `Request failed (${failureText}): ${req.method()} ${url}`,
+        inClickedSubtree: false,
+        origin: url,
+        error: blockedByGuard
+          ? {
+              code: "REQUEST_BLOCKED_BY_CLIENT",
+              category: "safety-policy",
+              message: `${failureText}: ${url}`,
+              source: "crawler",
+              initiator: "page",
+              blockedBy: "safety-policy",
+              blocked: true,
+              blockedByCrawler: true,
+              origin: url,
+            }
+          : {
+              code: "REQUEST_FAILED",
+              category: "http",
+              message: `${failureText}: ${req.method()} ${url}`,
+              source: sameOrigin ? "application" : "third-party",
+              origin: url,
+            },
+      });
     });
 
     this.page.on("dialog", async (dialog: Dialog) => {
@@ -239,6 +352,28 @@ export class WebSignalCollector {
 
   pushSignal(signal: SignalEvent): void {
     this.windowSignals.push(signal);
+    if (signal.error?.code === "WEBSOCKET_GUARD_BLOCKED") {
+      const wsUrl = signal.origin ?? signal.detail;
+      this.networkLog.push({
+        method: "WS",
+        url: wsUrl,
+        resourceType: "websocket",
+        ok: false,
+        sameOrigin: this.target.allowedOrigins.length === 0 || this.isUrlInAllowedOrigin(wsUrl),
+        failedReason: signal.detail,
+        blockedBySafetyGuard: true,
+      });
+    }
+  }
+
+  getDiagnosticsSnapshot(): {
+    readonly console: readonly ConsoleLogEntry[];
+    readonly network: readonly NetworkLogEntry[];
+  } {
+    return {
+      console: [...this.consoleLog],
+      network: [...this.networkLog],
+    };
   }
 
   async beginInteractionWindow(): Promise<void> {
@@ -294,10 +429,11 @@ export class WebSignalCollector {
           sig.error.message.includes("Failed to load resource") ||
           sig.error.message.includes("WebSocket connection"));
       const isBlockedFetchError =
-        sig.error?.code === "JS_EXCEPTION" &&
-        (sig.error.message.includes("Failed to fetch") ||
-          sig.error.message.includes("Load failed") ||
-          sig.error.message.includes("NetworkError"));
+        (sig.error?.code === "JS_EXCEPTION" &&
+          (sig.error.message.includes("Failed to fetch") ||
+            sig.error.message.includes("Load failed") ||
+            sig.error.message.includes("NetworkError"))) ||
+        (sig.error?.code === "REQUEST_FAILED" && sig.error.message.includes("ERR_FAILED"));
 
       if (sig.error !== undefined && (isBlockedConsoleNoise || isBlockedFetchError)) {
         return {
@@ -317,17 +453,17 @@ export class WebSignalCollector {
   }
 
   private async readPortalEvents(): Promise<PortalMutationRecord[]> {
-    return this.page.evaluate(() => {
+    return this.page.evaluate(`() => {
       const w = window as unknown as { __dpPortalEvents?: PortalMutationRecord[] };
       return Array.isArray(w.__dpPortalEvents) ? w.__dpPortalEvents : [];
-    });
+    }`);
   }
 
   private async clearPortalEvents(): Promise<void> {
-    await this.page.evaluate(() => {
+    await this.page.evaluate(`() => {
       const w = window as unknown as { __dpPortalEvents?: PortalMutationRecord[] };
       w.__dpPortalEvents = [];
-    });
+    }`);
   }
 
   private isUrlInAllowedOrigin(rawUrl: string): boolean {
@@ -336,5 +472,13 @@ export class WebSignalCollector {
     } catch {
       return false;
     }
+  }
+}
+
+function safePathname(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).pathname;
+  } catch {
+    return "";
   }
 }

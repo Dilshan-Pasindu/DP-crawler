@@ -1,5 +1,5 @@
 /// <reference lib="dom" />
-import type { Locator, Page } from "playwright";
+import type { Locator, Page } from "./cdp/types.js";
 import { normalizeName } from "../../brain/identity.js";
 import type { InteractionExecutionResult, UIAction, UniversalNode } from "../../model/index.js";
 import { extractCurrentNodes } from "./discovery.js";
@@ -103,7 +103,7 @@ export async function resolveAndVerifyWebNode(
  * nested children and open shadow roots.
  */
 async function checkLocatorObscured(locator: Locator): Promise<boolean> {
-  return locator.evaluate((el) => {
+  return locator.evaluate(`el => {
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) {
       return true;
@@ -111,7 +111,7 @@ async function checkLocatorObscured(locator: Locator): Promise<boolean> {
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
 
-    const deepElementFromPoint = (root: Document | ShadowRoot, x: number, y: number): Element | null => {
+    const deepElementFromPoint = (root, x, y) => {
       const hit = root.elementFromPoint(x, y);
       if (!hit) return null;
       if (hit.shadowRoot) {
@@ -124,7 +124,7 @@ async function checkLocatorObscured(locator: Locator): Promise<boolean> {
     const hit = deepElementFromPoint(document, cx, cy);
     if (!hit) return true;
     return hit !== el && !el.contains(hit);
-  });
+  }`);
 }
 
 /**
@@ -196,11 +196,11 @@ export async function executeWebAction(params: {
 
   await signals.beginInteractionWindow();
   const preDomDigest = await page
-    .evaluate(() => `${document.body?.innerText ?? ""}|${document.body?.innerHTML.length ?? 0}`)
+    .evaluate("() => `${document.body?.innerText ?? \"\"}|${document.body?.innerHTML.length ?? 0}`")
     .catch(() => "");
   const preHtmlSig =
     (await locator.count().catch(() => 0)) === 1
-      ? await locator.evaluate((el) => el.outerHTML.slice(0, 200)).catch(() => "")
+      ? await locator.evaluate("el => el.outerHTML.slice(0, 200)").catch(() => "")
       : "";
   const preUrl = page.url();
   let dispatchStarted = false;
@@ -225,7 +225,7 @@ export async function executeWebAction(params: {
         break;
       case "scroll":
         await page.evaluate(
-          (dir) => window.scrollBy(0, dir === "up" ? -300 : 300),
+          `(dir) => window.scrollBy(0, dir === "up" ? -300 : 300)`,
           action.direction ?? "down",
         );
         break;
@@ -268,10 +268,10 @@ export async function executeWebAction(params: {
   const postCount = await locator.count().catch(() => 0);
   const postHtmlSig =
     postCount === 1
-      ? await locator.evaluate((el) => el.outerHTML.slice(0, 200)).catch(() => "")
+      ? await locator.evaluate("el => el.outerHTML.slice(0, 200)").catch(() => "")
       : "";
   const postDomDigest = await page
-    .evaluate(() => `${document.body?.innerText ?? ""}|${document.body?.innerHTML.length ?? 0}`)
+    .evaluate("() => `${document.body?.innerText ?? \"\"}|${document.body?.innerHTML.length ?? 0}`")
     .catch(() => "");
 
   if (postUrl === preUrl && ((postHtmlSig !== "" && postHtmlSig !== preHtmlSig) || postCount === 0)) {

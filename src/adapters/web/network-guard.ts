@@ -1,4 +1,4 @@
-import type { BrowserContext, Request, Route, WebSocketRoute } from "playwright";
+import type { BrowserContext, Request, Route, WebSocketRoute, Page } from "./cdp/types.js";
 import type { SignalEvent, TargetDescriptor } from "../../model/index.js";
 
 const DEFAULT_DENIED_PAYMENT_SEGMENTS = [
@@ -150,14 +150,19 @@ export function validateRedirectChain(request: Request, target: TargetDescriptor
 }
 
 /**
- * Installs HTTP and WebSocket safety guards on a Playwright BrowserContext
+ * Installs HTTP and WebSocket safety guards on a CDP BrowserContext
  * BEFORE any page creation or navigation occurs.
+ * CDP-compatible version: uses route handlers for blocking and response listeners for redirect tracking.
  */
 export async function installNetworkGuard(
   context: BrowserContext,
   target: TargetDescriptor,
   recordSignal: (signal: SignalEvent) => void,
 ): Promise<void> {
+  // Track redirect chains for validation
+  const redirectChainMap = new Map<string, { url: string; method: string; status: number; location: string }[]>();
+
+  // Route handler for HTTP requests - blocks unsafe URLs before they fire
   await context.route("**/*", async (route: Route) => {
     const req = route.request();
     const rawUrl = req.url();
@@ -184,55 +189,17 @@ export async function installNetworkGuard(
       return;
     }
 
+    // Allow inline non-network URLs
     if (rawUrl.startsWith("data:") || rawUrl.startsWith("blob:") || rawUrl === "about:blank") {
       await route.continue().catch(() => {});
       return;
     }
 
-    try {
-      const response = await route.fetch({ maxRedirects: 0 });
-      const status = response.status();
-      const location = response.headers()["location"];
-
-      if (status >= 300 && status < 400 && location !== undefined && location.length > 0) {
-        let resolvedUrl = location;
-        try {
-          resolvedUrl = new URL(location, rawUrl).toString();
-        } catch {
-          // Leave raw location for evaluateHttpRequestSafety to reject cleanly
-        }
-        const redirectMethod = status === 307 || status === 308 ? req.method() : "GET";
-        const redirectCheck = evaluateHttpRequestSafety(resolvedUrl, redirectMethod, target);
-        if (!redirectCheck.allowed) {
-          const reason = `Redirect chain blocked: ${redirectCheck.reason}`;
-          recordSignal({
-            kind: "network-blocked",
-            detail: reason,
-            inClickedSubtree: false,
-            origin: safeOrigin(resolvedUrl),
-            error: {
-              code: "REDIRECT_BLOCKED",
-              category: "safety-policy",
-              message: reason,
-              source: "crawler",
-              initiator: "page",
-              blockedBy: "safety-policy",
-              blocked: true,
-              blockedByCrawler: true,
-              origin: safeOrigin(resolvedUrl),
-            },
-          });
-          await route.abort("blockedbyclient").catch(() => {});
-          return;
-        }
-      }
-
-      await route.fulfill({ response });
-    } catch {
-      await route.abort().catch(() => {});
-    }
+    // Continue request normally - redirect validation happens in response handler
+    await route.continue().catch(() => {});
   });
 
+  // WebSocket route handler
   await context.routeWebSocket("**/*", async (ws: WebSocketRoute) => {
     const check = evaluateWebSocketSafety(ws.url(), target);
     if (!check.allowed) {
@@ -258,6 +225,44 @@ export async function installNetworkGuard(
     }
     ws.connectToServer();
   });
+
+  if (typeof (context as { addInitScript?: (script: string, arg?: unknown) => Promise<void> }).addInitScript === "function") {
+    const allowedPatterns = target.safety.network.allowWebSocketConnections.map((r) => r.endpoint.toLowerCase());
+    await (context as { addInitScript: (script: string, arg?: unknown) => Promise<void> }).addInitScript(
+      `(function(patterns) {
+        if (window.__dpWsGuardInstalled) return;
+        window.__dpWsGuardInstalled = true;
+        const OrigWS = window.WebSocket;
+        if (!OrigWS) return;
+        window.WebSocket = function(url, protocols) {
+          const urlStr = String(url);
+          const lower = urlStr.toLowerCase();
+          const ok = Array.isArray(patterns) && patterns.some((p) => lower.includes(p));
+          if (!ok) {
+            const fake = new EventTarget();
+            fake.url = urlStr;
+            fake.readyState = 3;
+            fake.close = function() {};
+            fake.send = function() {};
+            queueMicrotask(() => {
+              fake.dispatchEvent(new Event("error"));
+              if (typeof fake.onerror === "function") fake.onerror(new Event("error"));
+              fake.dispatchEvent(new CloseEvent("close", { code: 1008, reason: "Blocked by DP Crawler safety policy" }));
+              if (typeof fake.onclose === "function") fake.onclose(new CloseEvent("close", { code: 1008 }));
+            });
+            console.error("WebSocket connection blocked by DP Crawler safety policy: " + urlStr);
+            return fake;
+          }
+          return protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
+        };
+        window.WebSocket.prototype = OrigWS.prototype;
+      })`,
+      allowedPatterns,
+    );
+  }
+
+  // Note: Redirect validation is handled by listening to response events on pages
+  // This is done in the caller (cdp-adapter.ts) via WebSignalCollector
 }
 
 function safeOrigin(rawUrl: string): string {

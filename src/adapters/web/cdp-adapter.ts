@@ -1,0 +1,416 @@
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { PNG } from "pngjs";
+import { createHash } from "node:crypto";
+import {
+  RunBlockedError,
+  type AdapterInfo,
+  type AdapterSession,
+  type CollectDiagnosticsOptions,
+  type InteractionExecutionResult,
+  type PlatformAdapter,
+  type SafetyProtection,
+  type SessionDiagnostics,
+  type StateSnapshot,
+  type TargetDescriptor,
+  type UIAction,
+  type UniversalNode,
+} from "../../model/index.js";
+import type { ScreenshotEvidence } from "../../evidence/types.js";
+import { buildContextOptions, applySessionStorageReplay, assertSessionAuthenticated } from "./auth.js";
+import { discoverWebSnapshot } from "./discovery.js";
+import { executeWebAction, resolveAndVerifyWebNode } from "./interaction.js";
+import { evaluateHttpRequestSafety, installNetworkGuard } from "./network-guard.js";
+import { WebSignalCollector } from "./signals.js";
+import {
+  CDPBrowser,
+  CDPBrowserContext,
+  CDPPage,
+  CDPSession,
+  resolveChromiumExecutablePath,
+} from "./cdp/index.js";
+
+/**
+ * Validates standalone APIRequestContext calls against target URL/method safety rules.
+ */
+export function assertSafeApiRequest(
+  url: string,
+  method: string,
+  target: TargetDescriptor,
+): void {
+  const check = evaluateHttpRequestSafety(url, method, target);
+  if (!check.allowed) {
+    throw new RunBlockedError("API_REQUEST_BLOCKED", check.reason);
+  }
+}
+
+/**
+ * CDP Chromium adapter implementing the shared PlatformAdapter contract.
+ * Uses custom CDP client instead of Playwright.
+ */
+export class CdpWebAdapter implements PlatformAdapter {
+  readonly info: AdapterInfo = {
+    kind: "cdp",
+    platform: "web",
+    version: "0.1.0",
+    capabilities: {
+      discovery: true,
+      invoke: true,
+      setValue: true,
+      toggle: true,
+      select: true,
+      expand: true,
+      collapse: true,
+      focus: true,
+      keyboard: true,
+      pointer: true,
+      scrolling: true,
+      screenshots: true,
+      accessibilityEvents: false,
+      networkObservation: true,
+      processMonitoring: false,
+      stateRestore: true,
+    },
+  };
+
+  async checkAvailability(target: TargetDescriptor): Promise<{
+    readonly available: boolean;
+    readonly details: readonly string[];
+  }> {
+    const executablePath = target.executablePath ?? resolveChromiumExecutablePath();
+
+    if (!executablePath || !existsSync(executablePath)) {
+      return {
+        available: false,
+        details: [
+          `Chromium executable not found. Set CHROMIUM_PATH or provide executablePath in target descriptor.`,
+          `Checked: ${executablePath ?? "CHROMIUM_PATH and Playwright cache"}`,
+        ],
+      };
+    }
+    return {
+      available: true,
+      details: [`Chromium available at ${executablePath}`],
+    };
+  }
+
+  async openSession(target: TargetDescriptor): Promise<AdapterSession> {
+    const contextOptions = buildContextOptions(target);
+    const launchOptions: {
+      headless: boolean;
+      executablePath?: string;
+      args: string[];
+    } = {
+      headless: true,
+      args: [
+        "--no-sandbox",
+        "--disable-setuid-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-gpu",
+      ],
+    };
+    if (target.executablePath !== undefined) {
+      launchOptions.executablePath = target.executablePath;
+    }
+
+    const traceMode = target.evidence?.trace ?? "off";
+    let browser: CDPBrowser | null = null;
+    let context: CDPBrowserContext | null = null;
+    let tracingActive = false;
+
+    try {
+      browser = await CDPBrowser.launch(launchOptions);
+      context = await browser.newContext(contextOptions) as unknown as CDPBrowserContext;
+      await applySessionStorageReplay(context, target);
+
+      if (traceMode !== "off") {
+        await context.tracing.start({ screenshots: true, snapshots: true, sources: true });
+        tracingActive = true;
+      }
+
+      const page = await context.newPage() as unknown as CDPPage;
+      const signals = new WebSignalCollector(page, target);
+
+      // Register network & WebSocket guards BEFORE first navigation
+      await installNetworkGuard(context, target, (sig) => signals.pushSignal(sig));
+      await signals.install();
+
+      const response = await page.goto(target.entryPoint, { waitUntil: "domcontentloaded" });
+      await assertSessionAuthenticated(page, target, response?.status() ?? null);
+
+      const sessionId = `web_${Date.now().toString(36)}`;
+      const browserVersion = await browser.fetchVersion();
+      const adapterInfo: AdapterInfo = {
+        ...this.info,
+        runtimeVersion: `chromium-${browserVersion}`,
+      };
+
+      const evidenceRunDir = path.join(
+        target.evidence?.outputDir ?? "reports",
+        "evidence",
+        target.evidence?.runId ?? sessionId,
+      );
+      const scrollLimitedLocations = new Set<string>();
+      const activeContext = context;
+
+      return {
+        sessionId,
+        adapterInfo,
+
+        async getSafetyCoverage(): Promise<readonly SafetyProtection[]> {
+          return [
+            { name: "http-interception", active: true, required: true },
+            { name: "websocket-connection-guard", active: true, required: true },
+            { name: "browser-service-workers-blocked", active: true, required: true },
+            {
+              name: "redirect-hop-validation",
+              active: true,
+              required: false,
+              reason: "Validated via response/frame listeners; OS-level egress firewall outside browser",
+            },
+            {
+              name: "webrtc-webtransport-egress-guard",
+              active: false,
+              required: false,
+              reason: "CDP routing does not intercept WebRTC, WebTransport, or native OS sockets",
+            },
+          ];
+        },
+
+        async discover(): Promise<StateSnapshot> {
+          const currentUrl = page.url();
+          const alreadyLimited = scrollLimitedLocations.has(currentUrl);
+          const snap = await discoverWebSnapshot(
+            page,
+            alreadyLimited ? { maxScrollAttempts: 0 } : undefined,
+          );
+          if (snap.scrollLimitReached === true) {
+            scrollLimitedLocations.add(currentUrl);
+          }
+          return snap;
+        },
+
+        async resolveNode(node: UniversalNode): Promise<UniversalNode | null> {
+          return resolveAndVerifyWebNode(page, node);
+        },
+
+        async executeAction(node: UniversalNode, action: UIAction): Promise<InteractionExecutionResult> {
+          return executeWebAction({ page, node, action, signals });
+        },
+
+        async captureScreenshot(label: string): Promise<string | null> {
+          if (target.evidence?.screenshots === false) {
+            return null;
+          }
+          mkdirSync(evidenceRunDir, { recursive: true });
+          const safeLabel = label.replace(/[^a-zA-Z0-9_-]/g, "_");
+          const outPath = path.join(evidenceRunDir, `${safeLabel}.png`);
+          const maskLocators = (target.evidence?.screenshotMasks ?? []).map((sel) => page.locator(sel));
+          const pngBuffer = await page.screenshot({
+            mask: maskLocators,
+            fullPage: false,
+          });
+          // Verify valid PNG structure via pngjs before writing
+          PNG.sync.read(pngBuffer);
+          writeFileSync(outPath, pngBuffer);
+          return outPath;
+        },
+
+        async captureScreenshotEvidence(options: {
+          actionId?: string;
+          targetId: string;
+          captureMode: ScreenshotEvidence["captureMode"];
+          url?: string;
+          element?: UniversalNode;
+          maskSelectors?: readonly string[];
+        }): Promise<ScreenshotEvidence | null> {
+          if (target.evidence?.screenshots === false) {
+            return null;
+          }
+          mkdirSync(evidenceRunDir, { recursive: true });
+
+          const captureCounter = (globalThis as any).__screenshotCounter ?? 0;
+          (globalThis as any).__screenshotCounter = captureCounter + 1;
+          const evidenceId = `screenshot_${options.targetId}_${(captureCounter + 1).toString().padStart(4, "0")}`;
+          const safeLabel = `${options.captureMode}_${options.actionId ?? "none"}_${Date.now()}`;
+          const format = (target.evidence?.screenshotConfig?.format ?? "png") as "png" | "jpeg";
+          const quality = target.evidence?.screenshotConfig?.quality ?? 85;
+          const fullPage = target.evidence?.screenshotConfig?.fullPage ?? false;
+          const elementRegion = target.evidence?.screenshotConfig?.elementRegion ?? true;
+          const redactSensitive = target.evidence?.screenshotConfig?.redactSensitiveRegions ?? true;
+
+          const filename = `${safeLabel}.${format}`;
+          const filePath = path.join(evidenceRunDir, filename);
+
+          // Prepare mask locators
+          const maskLocators: any[] = [];
+          if (redactSensitive) {
+            const defaultSelectors = [
+              'input[type="password"]',
+              'input[type="credit-card"]',
+              '[data-sensitive="true"]',
+              '[autocomplete="cc-number"]',
+              '[autocomplete="cc-exp"]',
+              '[autocomplete="cc-csc"]',
+              '[name*="password" i]',
+              '[name*="secret" i]',
+              '[name*="token" i]',
+              '[name*="api" i]',
+            ];
+            const allSelectors = [...defaultSelectors, ...(target.evidence?.screenshotMasks ?? []), ...(options.maskSelectors ?? [])];
+            for (const selector of allSelectors) {
+              try {
+                const locator = page.locator(selector);
+                if ((await locator.count()) > 0) {
+                  maskLocators.push(locator);
+                }
+              } catch {
+                // Ignore invalid selectors
+              }
+            }
+          }
+
+          // Capture screenshot
+          const screenshotOptions: any = {
+            mask: maskLocators.length > 0 ? maskLocators : undefined,
+            fullPage: fullPage,
+            type: format,
+            quality: format === "jpeg" ? quality : undefined,
+          };
+
+          let pngBuffer: Buffer;
+          let width: number;
+          let height: number;
+
+          if (options.captureMode === "element-region" && options.element?.bounds && elementRegion) {
+            // Element region capture via clipping
+            const bounds = options.element.bounds;
+            pngBuffer = await page.screenshot({
+              ...screenshotOptions,
+              clip: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+            });
+            width = Math.round(bounds.width);
+            height = Math.round(bounds.height);
+          } else {
+            pngBuffer = await page.screenshot(screenshotOptions);
+            if (format === "png") {
+              const metadata = PNG.sync.read(pngBuffer);
+              width = metadata.width;
+              height = metadata.height;
+            } else {
+              const vp = page.viewportSize();
+              width = vp?.width ?? 1280;
+              height = vp?.height ?? 720;
+            }
+          }
+
+          // Verify valid PNG when capturing in PNG format
+          if (format === "png") {
+            PNG.sync.read(pngBuffer);
+          }
+
+          // Write file
+          writeFileSync(filePath, pngBuffer);
+
+          // Compute SHA256
+          const sha256 = createHash("sha256").update(pngBuffer).digest("hex");
+
+          // Get device scale factor
+          const deviceScaleFactor: number = await page.evaluate("window.devicePixelRatio").catch(() => 1) as number;
+
+          // Get viewport
+          const viewport = page.viewportSize() ?? undefined;
+
+          const redactionRegions = maskLocators.length > 0
+            ? [...(target.evidence?.screenshotMasks ?? []), ...(options.maskSelectors ?? [])].map((s) => ({ selector: s, reason: "sensitive-content" }))
+            : undefined;
+
+          // Safely extract origin from URL
+          let pageId: string | undefined;
+          if (options.url) {
+            try {
+              pageId = new URL(options.url).origin;
+            } catch {
+              // Invalid URL (e.g., about:blank), leave undefined
+            }
+          }
+
+          const result: any = {
+            evidenceId,
+            runId: options.targetId,
+            targetId: options.targetId,
+            pageId,
+            frameId: undefined,
+            capturedAt: new Date().toISOString(),
+            url: options.url,
+            viewport: viewport ?? undefined,
+            deviceScaleFactor,
+            captureMode: options.captureMode,
+            redactionApplied: maskLocators.length > 0,
+            redactionRegions,
+            sha256,
+            filePath,
+            width,
+            height,
+            format,
+          };
+          if (options.actionId !== undefined) {
+            result.actionId = options.actionId;
+          }
+          return result;
+        },
+
+        async restoreState(): Promise<{ readonly ok: boolean; readonly reason?: string }> {
+          try {
+            const res = await page.goto(target.entryPoint, { waitUntil: "domcontentloaded" });
+            await assertSessionAuthenticated(page, target, res?.status() ?? null);
+            return { ok: true };
+          } catch (err) {
+            return {
+              ok: false,
+              reason: err instanceof Error ? err.message : String(err),
+            };
+          }
+        },
+
+        async collectDiagnostics(options: CollectDiagnosticsOptions): Promise<SessionDiagnostics> {
+          let tracePath: string | undefined;
+          if (tracingActive) {
+            tracingActive = false;
+            if (traceMode === "on-failure" && !options.hasFailures) {
+              await activeContext.tracing.stop().catch(() => {});
+            } else {
+              mkdirSync(evidenceRunDir, { recursive: true });
+              const outTracePath = path.join(evidenceRunDir, "trace.zip");
+              await activeContext.tracing.stop({ path: outTracePath });
+              tracePath = outTracePath;
+            }
+          }
+          const snap = signals.getDiagnosticsSnapshot();
+          return {
+            network: snap.network,
+            console: snap.console,
+            ...(tracePath !== undefined ? { tracePath } : {}),
+          };
+        },
+
+        async dispose(): Promise<void> {
+          if (tracingActive) {
+            tracingActive = false;
+            await activeContext.tracing.stop().catch(() => {});
+          }
+          await context?.close().catch(() => {});
+          await browser?.close().catch(() => {});
+        },
+      };
+    } catch (err) {
+      if (tracingActive && context !== null) {
+        tracingActive = false;
+        await context.tracing.stop().catch(() => {});
+      }
+      await context?.close().catch(() => {});
+      await browser?.close().catch(() => {});
+      throw err;
+    }
+  }
+}

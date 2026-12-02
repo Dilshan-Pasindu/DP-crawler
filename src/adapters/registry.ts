@@ -1,9 +1,9 @@
 import type { AdapterKind, PlatformAdapter } from "../model/index.js";
-import { ElectronCdpAdapter } from "./electron/cdp.js";
+import { ElectronCDPAdapter } from "./electron/index.js";
 import { JavaAccessBridgeAdapter } from "./java/jab.js";
 import { MacosAxAdapter } from "./macos/ax.js";
 import { TauriWebViewAdapter } from "./tauri/tauri-adapter.js";
-import { PlaywrightWebAdapter } from "./web/playwright.js";
+import { CdpWebAdapter } from "./web/cdp-adapter.js";
 import { WindowsUiaAdapter } from "./windows/uia.js";
 
 /**
@@ -40,9 +40,9 @@ export class AdapterRegistry {
  */
 export function createDefaultRegistry(): AdapterRegistry {
   const registry = new AdapterRegistry();
-  registry.register(new PlaywrightWebAdapter());
+  registry.register(new CdpWebAdapter());
   registry.register(new WindowsUiaAdapter());
-  registry.register(new ElectronCdpAdapter());
+  registry.register(new ElectronCDPAdapter({ cdpEndpoint: "" }));
   registry.register(new TauriWebViewAdapter());
   registry.register(new MacosAxAdapter());
   registry.register(new JavaAccessBridgeAdapter());

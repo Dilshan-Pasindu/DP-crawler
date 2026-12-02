@@ -1,7 +1,13 @@
 /// <reference lib="dom" />
-import type { Page } from "playwright";
+import type { Page } from "./cdp/types.js";
 import { fingerprintState } from "../../brain/discovery.js";
 import { buildElementKey, normalizeName } from "../../brain/identity.js";
+import {
+  fetchAccessibilityTree,
+  convertAXTreeToNodes,
+  mergeAccessibilityWithDOM,
+  checkAccessibilitySupport,
+} from "./cdp-accessibility.js";
 import type {
   Bounds,
   IdentityConfidence,
@@ -233,6 +239,7 @@ function mapRawElementsToNodes(rawElements: readonly RawDomElement[]): Universal
       supportedActions: raw.supportedActions,
       identityConfidence,
       discoverySources: ["dom"],
+      ...(raw.weakIdentityHint ? { weakIdentityHint: true } : {}),
       children: [],
       ref: {
         key,
@@ -250,6 +257,7 @@ export async function extractCurrentNodes(page: Page): Promise<UniversalNode[]> 
 /**
  * Discovers DOM/ARIA nodes on the current page and performs bounded scrolling
  * when scrollable overflow exists, recording ScrollDiscoveryState accurately.
+ * Also fetches and merges CDP Accessibility tree for enhanced semantic discovery.
  */
 export async function discoverWebSnapshot(
   page: Page,
@@ -259,14 +267,27 @@ export async function discoverWebSnapshot(
   const maxNoNewStreak = options?.maxNoNewStreak ?? 2;
   const location = page.url();
 
+  // 1. Extract DOM nodes
   const initialNodes = await extractCurrentNodes(page);
+
+  // 2. Fetch and merge Accessibility tree (if supported)
+  const hasAccessibility = await checkAccessibilitySupport(page);
+  let mergedNodes = initialNodes;
+  if (hasAccessibility) {
+    const axTree = await fetchAccessibilityTree(page);
+    if (axTree) {
+      const axNodes = convertAXTreeToNodes(axTree, initialNodes);
+      mergedNodes = mergeAccessibilityWithDOM(initialNodes, axNodes);
+    }
+  }
+
   const byKey = new Map<string, UniversalNode>();
-  for (const node of initialNodes) {
+  for (const node of mergedNodes) {
     byKey.set(node.key, node);
   }
 
   const canScroll = await page.evaluate(
-    () => document.documentElement.scrollHeight > window.innerHeight + 20,
+    "document.documentElement.scrollHeight > window.innerHeight + 20",
   );
 
   let scrollState: ScrollDiscoveryState = {
@@ -287,12 +308,23 @@ export async function discoverWebSnapshot(
 
     while (attempts < maxScrollAttempts) {
       attempts += 1;
-      await page.evaluate(() => window.scrollBy(0, Math.max(300, window.innerHeight * 0.8)));
+      await page.evaluate("window.scrollBy(0, Math.max(300, window.innerHeight * 0.8))");
       await page.waitForTimeout(80);
 
       const stepNodes = await extractCurrentNodes(page);
+
+      // Also fetch accessibility for scrolled content
+      let stepMerged = stepNodes;
+      if (hasAccessibility) {
+        const axTree = await fetchAccessibilityTree(page);
+        if (axTree) {
+          const axNodes = convertAXTreeToNodes(axTree, stepNodes);
+          stepMerged = mergeAccessibilityWithDOM(stepNodes, axNodes);
+        }
+      }
+
       let newlyAdded = 0;
-      for (const n of stepNodes) {
+      for (const n of stepMerged) {
         if (!byKey.has(n.key)) {
           byKey.set(n.key, n);
           newlyAdded += 1;
@@ -316,7 +348,7 @@ export async function discoverWebSnapshot(
       }
     }
 
-    await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
+    await page.evaluate("window.scrollTo(0, 0)").catch(() => {});
     scrollState = {
       containerId: "window",
       scrollAttempts: attempts,
