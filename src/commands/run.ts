@@ -7,7 +7,8 @@ import { renderHtmlReport } from "../brain/report/html.js";
 import { renderJsonReport } from "../brain/report/json.js";
 import { renderMarkdownReport } from "../brain/report/markdown.js";
 import { getProfile, hashConfig, loadConfigFile, profileToTargetDescriptor } from "../config.js";
-import type { CrawlReport } from "../model/index.js";
+import { analyzeGitImpact, type GitImpactOptions } from "../dashboard/server/git-impact.js";
+import type { CrawlReport, FeatureScopeConfig } from "../model/index.js";
 
 export type FailOnPolicy = "none" | "new" | "any" | "high" | "critical";
 
@@ -47,15 +48,23 @@ export async function runCrawlCommand(params: {
   readonly profileName: string;
   readonly registry: AdapterRegistry;
   readonly outputDirOverride?: string;
-}): Promise<{ readonly report: CrawlReport; readonly outputDir: string }> {
+  readonly featureScope?: FeatureScopeConfig;
+  readonly gitDiff?: GitImpactOptions;
+  readonly headed?: boolean;
+}): Promise<{
+  readonly report: CrawlReport;
+  readonly outputDir: string;
+  readonly resolvedFeatureScope?: FeatureScopeConfig;
+}> {
   const config = await loadConfigFile(params.configPath);
   const profile = getProfile(config, params.profileName);
   const baseTarget = profileToTargetDescriptor(params.profileName, profile);
   const outputDir = params.outputDirOverride ?? profile.evidence.outputDir;
-  const target =
-    params.outputDirOverride !== undefined
+  const target = {
+    ...baseTarget,
+    ...(params.headed !== undefined ? { headless: !params.headed } : {}),
+    ...(params.outputDirOverride !== undefined
       ? {
-          ...baseTarget,
           evidence: {
             ...baseTarget.evidence,
             outputDir,
@@ -64,7 +73,8 @@ export async function runCrawlCommand(params: {
             trace: baseTarget.evidence?.trace ?? "off",
           },
         }
-      : baseTarget;
+      : {}),
+  };
   const adapter = params.registry.require(target.adapter);
 
   let baseline: BaselineFile | undefined;
@@ -79,6 +89,28 @@ export async function runCrawlCommand(params: {
     }
   }
 
+  let resolvedFeatureScope: FeatureScopeConfig | undefined = params.featureScope;
+  if (params.gitDiff !== undefined) {
+    const impact = await analyzeGitImpact(params.gitDiff);
+    const mergedInclude = Array.from(
+      new Set([
+        ...(impact.suggestedFeatureScope.includePaths ?? []),
+        ...(params.featureScope?.includePaths ?? []),
+      ]),
+    );
+    const mergedExclude = Array.from(
+      new Set([
+        ...(impact.suggestedFeatureScope.excludePaths ?? []),
+        ...(params.featureScope?.excludePaths ?? []),
+      ]),
+    );
+    resolvedFeatureScope = {
+      featureLabel: params.featureScope?.featureLabel ?? impact.suggestedFeatureScope.featureLabel,
+      ...(mergedInclude.length > 0 ? { includePaths: mergedInclude } : {}),
+      ...(mergedExclude.length > 0 ? { excludePaths: mergedExclude } : {}),
+    };
+  }
+
   const report = await runCrawl({
     adapter,
     target,
@@ -87,6 +119,7 @@ export async function runCrawlCommand(params: {
     limits: profile.limits,
     confirmationMode: profile.confirmation,
     ...(baseline !== undefined ? { baseline } : {}),
+    ...(resolvedFeatureScope !== undefined ? { featureScope: resolvedFeatureScope } : {}),
   });
 
   await mkdir(outputDir, { recursive: true });
@@ -99,5 +132,9 @@ export async function runCrawlCommand(params: {
       : []),
   ]);
 
-  return { report, outputDir };
+  return {
+    report,
+    outputDir,
+    ...(resolvedFeatureScope !== undefined ? { resolvedFeatureScope } : {}),
+  };
 }

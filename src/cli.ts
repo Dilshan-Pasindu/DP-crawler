@@ -16,7 +16,9 @@ import { evaluateFailOnPolicy, runCrawlCommand, type FailOnPolicy } from "./comm
 import { runReportCommand } from "./commands/report.js";
 import { runScenarioCommand } from "./commands/scenario.js";
 import { runValidateCommand } from "./commands/validate.js";
+import { analyzeGitImpact } from "./dashboard/server/git-impact.js";
 import type { EnrichmentProviderKind } from "./enrichment/types.js";
+import type { FeatureScopeConfig } from "./model/index.js";
 
 const logger = pino({
   name: "dpcrawl",
@@ -76,37 +78,89 @@ export function createCli(registry: AdapterRegistry = createDefaultRegistry()): 
     .requiredOption("--config <file>", "Path to configuration file")
     .requiredOption("--profile <name>", "Profile name")
     .option("--out <dir>", "Override output directory for reports and evidence")
+    .option("--feature-label <label>", "Label for a functionwise / feature-scoped crawl")
+    .option("--include-path <paths...>", "Route path prefixes or substrings to include")
+    .option("--exclude-path <paths...>", "Route path prefixes or substrings to exclude")
+    .option("--git-diff", "Automatically derive feature scope from Git changes")
+    .option("--git-repo <dir>", "Repository path for --git-diff (defaults to cwd)")
+    .option("--base-ref <ref>", "Base Git ref for --git-diff (e.g. HEAD~1 or main)")
+    .option("--head-ref <ref>", "Head Git ref for --git-diff (defaults to HEAD)")
+    .option("--headed", "Launch a visible browser window during crawl execution")
     .addOption(
       new Option("--fail-on <policy>", "Fail with exit code 1 when matching findings occur")
         .choices(["none", "new", "any", "high", "critical"])
         .default("none"),
     )
-    .action(async (opts: { config: string; profile: string; out?: string; failOn: FailOnPolicy }) => {
-      const { report, outputDir } = await runCrawlCommand({
-        configPath: opts.config,
-        profileName: opts.profile,
-        registry,
-        ...(opts.out !== undefined ? { outputDirOverride: opts.out } : {}),
-      });
-      const gate = evaluateFailOnPolicy(report, opts.failOn);
-      process.stdout.write(
-        `${JSON.stringify(
-          {
-            status: report.completionStatus,
-            findings: report.findings.length,
-            outputDir,
-            ...(gate.failed ? { failOnTriggered: gate.reason } : {}),
-          },
-          null,
-          2,
-        )}\n`,
-      );
-      if (report.completionStatus === "RUN_BLOCKED") {
-        process.exitCode = 2;
-      } else if (gate.failed) {
-        process.exitCode = 1;
-      }
-    });
+    .action(
+      async (opts: {
+        config: string;
+        profile: string;
+        out?: string;
+        featureLabel?: string;
+        includePath?: string[];
+        excludePath?: string[];
+        gitDiff?: boolean;
+        gitRepo?: string;
+        baseRef?: string;
+        headRef?: string;
+        headed?: boolean;
+        failOn: FailOnPolicy;
+      }) => {
+        const splitPaths = (items?: string[]) =>
+          (items ?? [])
+            .flatMap((item) => item.split(","))
+            .map((s) => s.trim())
+            .filter(Boolean);
+        const includePaths = splitPaths(opts.includePath);
+        const excludePaths = splitPaths(opts.excludePath);
+        const hasManualScope =
+          opts.featureLabel !== undefined || includePaths.length > 0 || excludePaths.length > 0;
+        const featureScope: FeatureScopeConfig | undefined = hasManualScope
+          ? {
+              ...(opts.featureLabel !== undefined ? { featureLabel: opts.featureLabel } : {}),
+              ...(includePaths.length > 0 ? { includePaths } : {}),
+              ...(excludePaths.length > 0 ? { excludePaths } : {}),
+            }
+          : undefined;
+
+        const { report, outputDir, resolvedFeatureScope } = await runCrawlCommand({
+          configPath: opts.config,
+          profileName: opts.profile,
+          registry,
+          ...(opts.out !== undefined ? { outputDirOverride: opts.out } : {}),
+          ...(opts.headed ? { headed: true } : {}),
+          ...(featureScope !== undefined ? { featureScope } : {}),
+          ...(opts.gitDiff || opts.baseRef !== undefined
+            ? {
+                gitDiff: {
+                  ...(opts.gitRepo !== undefined ? { repoPath: opts.gitRepo } : {}),
+                  ...(opts.baseRef !== undefined ? { baseRef: opts.baseRef } : {}),
+                  ...(opts.headRef !== undefined ? { headRef: opts.headRef } : {}),
+                },
+              }
+            : {}),
+        });
+        const gate = evaluateFailOnPolicy(report, opts.failOn);
+        process.stdout.write(
+          `${JSON.stringify(
+            {
+              status: report.completionStatus,
+              findings: report.findings.length,
+              outputDir,
+              ...(resolvedFeatureScope !== undefined ? { featureScope: resolvedFeatureScope } : {}),
+              ...(gate.failed ? { failOnTriggered: gate.reason } : {}),
+            },
+            null,
+            2,
+          )}\n`,
+        );
+        if (report.completionStatus === "RUN_BLOCKED") {
+          process.exitCode = 2;
+        } else if (gate.failed) {
+          process.exitCode = 1;
+        }
+      },
+    );
 
   program
     .command("auth")
@@ -258,6 +312,25 @@ export function createCli(registry: AdapterRegistry = createDefaultRegistry()): 
       process.stdout.write(`${JSON.stringify({ ok: res.ok, outputDir: res.outputDir, summary: res.summary, errors: res.errors }, null, 2)}\n`);
       if (!res.ok) process.exitCode = 1;
     });
+
+  program
+    .command("git-impact")
+    .description("Analyze Git changes and suggest feature-scoped crawl paths")
+    .option("--repo <dir>", "Repository path (defaults to cwd)")
+    .option("--base-ref <ref>", "Base Git ref (e.g. HEAD~1 or main)")
+    .option("--head-ref <ref>", "Head Git ref (defaults to HEAD)")
+    .option("--no-uncommitted", "Ignore uncommitted working-tree changes")
+    .action(
+      async (opts: { repo?: string; baseRef?: string; headRef?: string; uncommitted: boolean }) => {
+        const res = await analyzeGitImpact({
+          ...(opts.repo !== undefined ? { repoPath: opts.repo } : {}),
+          ...(opts.baseRef !== undefined ? { baseRef: opts.baseRef } : {}),
+          ...(opts.headRef !== undefined ? { headRef: opts.headRef } : {}),
+          includeUncommitted: opts.uncommitted,
+        });
+        process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+      },
+    );
 
   return program;
 }
