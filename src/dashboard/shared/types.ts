@@ -74,7 +74,17 @@ export interface ProjectEnvironmentTag {
   readonly kind: "local" | "staging" | "test" | "other";
 }
 
+export interface DashboardAuthConfig {
+  readonly mode: "none" | "replay" | "api-token";
+  readonly storageStatePath?: string;
+  readonly sessionStoragePath?: string;
+  readonly tokenEnvVar?: string;
+  readonly loginUrl?: string;
+  readonly expectedAuthenticatedSelector?: string;
+}
+
 export interface CrawlPresetConfig {
+  readonly auth?: DashboardAuthConfig;
   readonly id: string;
   readonly name: string;
   readonly description?: string;
@@ -118,6 +128,9 @@ export interface CrawlPresetConfig {
     readonly showLiveBrowser?: boolean;
   };
   readonly safety: {
+    readonly verificationLevel?: "NONE" | "LOW" | "MEDIUM" | "HIGH";
+    readonly allowHttpMutations?: readonly { readonly method: string; readonly endpoint: string; readonly reason: string }[];
+    readonly allowWebSocketConnections?: readonly { readonly endpoint: string; readonly reason: string }[];
     readonly allowedOrigins: readonly string[];
     readonly blockedUrlPatterns: readonly string[];
     readonly allowDestructive: boolean;

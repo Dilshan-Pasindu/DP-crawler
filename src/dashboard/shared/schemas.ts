@@ -55,7 +55,28 @@ export const CrawlCaptureSchema = z.object({
   showLiveBrowser: z.boolean().default(true),
 });
 
+const VerificationLevelSchema = z.enum(["NONE", "LOW", "MEDIUM", "HIGH"]);
+const HttpExceptionSchema = z.object({
+  method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
+  endpoint: z.string().trim().regex(/^\/(?!\/)[^?#*\s]+$/, "Use an exact path such as /api/auth/login, without query strings or wildcards"),
+  reason: z.string().trim().min(3).max(300),
+});
+export const DashboardAuthSchema = z.object({
+  mode: z.enum(["none", "replay", "api-token"]).default("none"),
+  storageStatePath: z.string().trim().min(1).optional(),
+  sessionStoragePath: z.string().trim().min(1).optional(),
+  tokenEnvVar: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).optional(),
+  loginUrl: z.string().url().optional(),
+  expectedAuthenticatedSelector: z.string().trim().min(1).optional(),
+}).superRefine((auth, ctx) => {
+  if (auth.mode === "replay" && !auth.storageStatePath) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["storageStatePath"], message: "Saved authentication state path is required" });
+  if (auth.mode === "api-token" && !auth.tokenEnvVar) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["tokenEnvVar"], message: "Token environment variable name is required" });
+});
+
 export const CrawlSafetySchema = z.object({
+  verificationLevel: VerificationLevelSchema.default("NONE"),
+  allowHttpMutations: z.array(HttpExceptionSchema).default([]),
+  allowWebSocketConnections: z.array(z.object({ endpoint: z.string().url(), reason: z.string().trim().min(3) })).default([]),
   allowedOrigins: z.array(z.string().min(1)).default([]),
   blockedUrlPatterns: z.array(z.string().min(1)).default([]),
   allowDestructive: z.boolean().default(false),
@@ -74,6 +95,7 @@ export const CrawlPresetInputSchema = z.object({
   name: z.string().min(1, "Configuration name is required").max(120),
   description: z.string().max(500).optional(),
   target: CrawlTargetSchema,
+  auth: DashboardAuthSchema.optional(),
   scope: CrawlScopeSchema,
   capture: CrawlCaptureSchema,
   safety: CrawlSafetySchema,
@@ -104,6 +126,9 @@ export const PreflightCheckSchema = z.object({
 });
 
 export const EvaluateUrlSafetySchema = z.object({
+  entryPoint: z.string().url().optional(),
+  verificationLevel: VerificationLevelSchema.default("NONE"),
+  allowHttpMutations: z.array(HttpExceptionSchema).default([]),
   url: z.string().url("Valid URL is required"),
   allowedOrigins: z.array(z.string()).default([]),
   blockedUrlPatterns: z.array(z.string()).default([]),

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { access, constants, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createDefaultRegistry, type AdapterRegistry } from "../../adapters/registry.js";
+import { buildContextOptions, loadSessionStorageFile } from "../../adapters/web/auth.js";
 import { evaluateHttpRequestSafety } from "../../adapters/web/network-guard.js";
 import { runCrawl } from "../../brain/crawler.js";
 import { renderHtmlReport } from "../../brain/report/html.js";
@@ -54,11 +55,12 @@ function emptyKpis(): CrawlSessionKpis {
   };
 }
 
-function buildTargetDescriptor(
+export function buildTargetDescriptor(
   projectId: string,
   config: CrawlPresetConfig,
   outputDir: string,
-  runId: string
+  runId: string,
+  host: NodeJS.Platform = process.platform
 ): TargetDescriptor {
   let derivedOrigins = [...config.safety.allowedOrigins];
   if (derivedOrigins.length === 0 && config.target.platform === "web") {
@@ -69,8 +71,24 @@ function buildTargetDescriptor(
     }
   }
 
-  const targetPlatform: Platform =
-    config.target.platform === "java" ? "java-windows" : (config.target.platform as Platform);
+  const expectedAdapter = {
+    web: "cdp", electron: "electron-cdp", tauri: "tauri-webview",
+    windows: "windows-uia", macos: "macos-ax", java: "java-access-bridge",
+  }[config.target.platform];
+  if (config.target.adapter !== expectedAdapter) {
+    throw new Error(`Platform ${config.target.platform} requires adapter ${expectedAdapter}.`);
+  }
+  if ((config.target.platform === "java" || config.target.platform === "tauri") && host !== "darwin" && host !== "win32") {
+    throw new Error(`${config.target.platform} crawling is not supported on host ${host}. Use a supported Windows or macOS host.`);
+  }
+  if (config.target.platform !== "web" && config.auth && config.auth.mode !== "none") {
+    throw new Error("Saved authentication and API token configuration are supported by the web adapter only.");
+  }
+  const targetPlatform: Platform = config.target.platform === "java"
+    ? (host === "darwin" ? "java-macos" : "java-windows")
+    : config.target.platform === "electron" || config.target.platform === "tauri"
+      ? (host === "win32" ? "windows" : host === "darwin" ? "macos" : "web")
+      : config.target.platform;
 
   const profileConfig = ProfileConfigSchema.parse({
     target: {
@@ -92,16 +110,16 @@ function buildTargetDescriptor(
     safety: {
       confirmRemote: config.safety.confirmRemote,
       testDataConfirmed: config.safety.testEnvironmentConfirmed,
-      allowMutationsOnVerifiedEnv: config.safety.allowDestructive,
-      network: {
-        denyEndpoints: config.safety.blockedUrlPatterns.map((pattern) => ({
-          endpoint: pattern,
-          reason: "Blocked URL pattern",
-        })),
-        allowHttpMutations: [],
-        allowWebSocketEndpoints: [],
-      },
+      verificationLevel: config.safety.verificationLevel ?? "NONE",
+      allowMutationsOnVerifiedEnv: config.safety.httpMutationPolicy === "allow" || config.safety.allowDestructive,
+      allowFormSubmission: config.safety.allowFormSubmission,
+      allowExternalNavigation: config.safety.allowExternalNavigation,
+      denyEndpoints: config.safety.blockedUrlPatterns.map(endpoint => ({ endpoint, reason: "Blocked URL pattern" })),
+      allowHttpMutations: config.safety.httpMutationPolicy === "allow"
+        ? (config.safety.allowHttpMutations ?? []).map(rule => ({ ...rule, match: "exact" })) : [],
+      allowWebSocketConnections: config.safety.websocketPolicy === "allow" ? config.safety.allowWebSocketConnections ?? [] : [],
     },
+    auth: config.auth ?? { mode: "none" },
     evidence: {
       outputDir,
       screenshots: {
@@ -181,6 +199,20 @@ export class CrawlJobManager {
   }> {
     const checks: Array<{ id: string; label: string; status: "pass" | "warn" | "fail"; message: string }> = [];
     const adapter = this.registry.get(config.target.adapter);
+    const mutationsEnabled = config.safety.httpMutationPolicy === "allow" || config.safety.allowDestructive;
+    const verified = config.safety.verificationLevel === "MEDIUM" || config.safety.verificationLevel === "HIGH";
+    checks.push({
+      id: "mutation-policy", label: "HTTP mutation policy", status: mutationsEnabled && !verified ? "warn" : "pass",
+      message: mutationsEnabled && !verified
+        ? "HTTP mutations remain blocked: select a verified test environment level before permitting endpoint exceptions."
+        : config.safety.httpMutationPolicy === "allow"
+          ? `Only ${(config.safety.allowHttpMutations ?? []).length} exact method/path exception(s) can pass; origin and deny rules still apply.`
+          : "HTTP mutations are blocked. Login POST requests require an explicit endpoint exception and verified environment.",
+    });
+    if (config.safety.allowFormSubmission) checks.push({
+      id: "form-policy", label: "Form submission", status: "warn",
+      message: "Form permission does not override denied actions or HTTP policy. Human input requests authorize only the requested controls.",
+    });
 
     if (!adapter) {
       checks.push({
@@ -206,6 +238,19 @@ export class CrawlJobManager {
           status: "fail",
           message: err instanceof Error ? err.message : String(err),
         });
+      }
+    }
+
+    if (config.target.platform === "web" && config.auth && config.auth.mode !== "none") {
+      try {
+        const target = buildTargetDescriptor("preflight", config, this.storage.runsOutputDir, "preflight");
+        buildContextOptions(target);
+        if (config.auth.sessionStoragePath) loadSessionStorageFile(config.auth.sessionStoragePath);
+        checks.push({ id: "authentication", label: "Authentication configuration", status: "pass",
+          message: "Authentication references are available. Session validity is checked when the target opens." });
+      } catch (err) {
+        checks.push({ id: "authentication", label: "Authentication configuration", status: "fail",
+          message: err instanceof Error ? err.message : "Authentication configuration is unavailable." });
       }
     }
 
@@ -283,34 +328,37 @@ export class CrawlJobManager {
     allowExternalNavigation: boolean;
     httpMutationPolicy: "block" | "read-only-get" | "allow";
     method: string;
+    entryPoint?: string;
+    verificationLevel?: "NONE" | "LOW" | "MEDIUM" | "HIGH";
+    allowHttpMutations?: CrawlPresetConfig["safety"]["allowHttpMutations"];
   }) {
     const target: TargetDescriptor = {
       id: "safety-eval",
       name: "safety-eval",
       platform: "web",
       adapter: "cdp",
-      entryPoint: params.allowedOrigins[0] ?? params.url,
-      allowedOrigins: [...params.allowedOrigins],
+      entryPoint: params.entryPoint ?? params.allowedOrigins[0] ?? params.url,
+      allowedOrigins: params.allowedOrigins.length > 0 ? [...params.allowedOrigins] : [new URL(params.entryPoint ?? params.url).origin],
       isRemote: false,
       safety: {
         confirmRemote: false,
-        allowDestructive: params.httpMutationPolicy === "allow",
         testDataConfirmed: true,
-        verificationLevel: "NONE",
-        allowMutationsOnVerifiedEnv: false,
+        verificationLevel: params.verificationLevel ?? "NONE",
+        allowMutationsOnVerifiedEnv: params.httpMutationPolicy === "allow",
         globalDenyTerms: [],
-        allowTerms: [],
+        targetDenyTerms: [],
+        profileDenyTerms: [],
+        exceptions: [],
         network: {
           denyEndpoints: params.blockedUrlPatterns.map((pattern) => ({
             endpoint: pattern,
             reason: "Blocked URL pattern",
           })),
-          allowHttpMutations: [],
-          allowWebSocketEndpoints: [],
+          allowHttpMutations: params.httpMutationPolicy === "allow"
+            ? (params.allowHttpMutations ?? []).map(rule => ({ ...rule, match: "exact" })) : [],
+          allowWebSocketConnections: [],
         },
-        exceptionRules: [],
-        confirmationMode: "off",
-      } as unknown as TargetDescriptor["safety"],
+      },
     };
 
     return evaluateHttpRequestSafety(params.url, params.method, target);
