@@ -68,6 +68,7 @@ interface UiState {
   detailsSelection: DetailsSelection | null;
   detailsPanelSize: number;
   wsStatus: "connected" | "reconnecting" | "disconnected";
+  globalWsStatus: "connected" | "reconnecting" | "disconnected";
   liveEventsBySession: Record<string, DashboardEventEnvelope[]>;
   notifications: Notification[];
   recentItems: RecentItem[];
@@ -83,6 +84,7 @@ interface UiState {
   openDetails: (selection: DetailsSelection) => void;
   closeDetails: () => void;
   setDetailsPanelSize: (size: number) => void;
+  setGlobalWsStatus: (status: "connected" | "reconnecting" | "disconnected") => void;
   setWsStatus: (status: "connected" | "reconnecting" | "disconnected") => void;
   appendLiveEvents: (sessionId: string, events: DashboardEventEnvelope[]) => void;
   clearLiveEvents: (sessionId: string) => void;
@@ -136,6 +138,7 @@ export const useUiStore = create<UiState>((set) => ({
   detailsSelection: null,
   detailsPanelSize: 384,
   wsStatus: "disconnected",
+  globalWsStatus: "disconnected",
   liveEventsBySession: {},
   notifications: [],
   recentItems: [],
@@ -171,6 +174,7 @@ export const useUiStore = create<UiState>((set) => ({
   closeDetails: () => set({ detailsOpen: false, detailsSelection: null }),
   setDetailsPanelSize: (size) => set({ detailsPanelSize: Math.max(240, Math.min(600, size)) }),
   setWsStatus: (wsStatus) => set({ wsStatus }),
+  setGlobalWsStatus: (globalWsStatus) => set({ globalWsStatus }),
   appendLiveEvents: (sessionId, incoming) =>
     set((s) => {
       const current = s.liveEventsBySession[sessionId] ?? [];

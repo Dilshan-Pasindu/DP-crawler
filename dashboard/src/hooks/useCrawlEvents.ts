@@ -1,3 +1,4 @@
+import { useUiStore } from "@/stores/ui-store";
 import { useEffect, useRef, useCallback } from "react";
 import type { DashboardEventEnvelope } from "@shared/types";
 
@@ -88,7 +89,10 @@ export function useDashboardEvent(
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
       const route = sessionId ? `/ws/crawls/${encodeURIComponent(sessionId)}` : "/ws/events";
       socket = new WebSocket(`${proto}//${window.location.host}${route}`);
-      socket.onopen = () => { attempt = 0; };
+      socket.onopen = () => {
+        attempt = 0;
+        if (!sessionId && !disposed) useUiStore.getState().setGlobalWsStatus("connected");
+      };
       socket.onmessage = (message) => {
         if (disposed) return;
         try {
@@ -97,13 +101,17 @@ export function useDashboardEvent(
         } catch { /* Ignore malformed frames. */ }
       };
       socket.onclose = () => {
-        if (!disposed) timer = setTimeout(connect, Math.min(15000, 500 * 2 ** attempt++));
+        if (!disposed) {
+          if (!sessionId) useUiStore.getState().setGlobalWsStatus("reconnecting");
+          timer = setTimeout(connect, Math.min(15000, 500 * 2 ** attempt++));
+        }
       };
       socket.onerror = () => socket?.close();
     };
     connect();
     return () => {
       disposed = true;
+      if (!sessionId) useUiStore.getState().setGlobalWsStatus("disconnected");
       clearTimeout(timer);
       socket?.close();
     };

@@ -116,7 +116,7 @@ function MiniSeverityBar({ severityCounts, total }: { severityCounts: Record<str
 
 export function OverviewPage() {
   const navigate = useNavigate();
-  const wsStatus = useUiStore(s => s.wsStatus);
+  const wsStatus = useUiStore(s => s.globalWsStatus);
   const pendingInputs = useUiStore(s => s.inputRequests).filter(r => r.status === "pending");
   const healthQ = useQuery({ queryKey: ["health"], queryFn: dashboardApi.getHealth, refetchInterval: 10000 });
 

@@ -1,3 +1,5 @@
+import { SafetyPolicyFields } from "./SafetyPolicyFields";
+import { AuthenticationFields } from "./AuthenticationFields";
 import { PageHeader } from "@/components/common/PageHeader";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -39,6 +41,7 @@ export function NewCrawlPage() {
   const initialProjectId = searchParams.get("projectId") ?? "";
 
   const [step, setStep] = useState(0);
+  const [validationIssues, setValidationIssues] = useState<string[]>([]);
   const [singlePageMode, setSinglePageMode] = useState(false);
   const [projectId, setProjectId] = useState(initialProjectId);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -79,8 +82,10 @@ export function NewCrawlPage() {
     resolver: async (data) => {
       const res = CrawlPresetInputSchema.safeParse(data);
       if (res.success) {
+        setValidationIssues([]);
         return { values: res.data as WizardForm, errors: {} };
       }
+      setValidationIssues(res.error.issues.map(issue => `${issue.path.join(".")}: ${issue.message}`));
       const errors: Record<string, { type: string; message: string }> = {};
       for (const issue of res.error.issues) {
         const key = issue.path.join(".");
@@ -214,6 +219,9 @@ export function NewCrawlPage() {
     try {
       const res = await dashboardApi.evaluateUrlSafety({
         url: testUrl,
+        entryPoint: values.target.entryPoint,
+        verificationLevel: values.safety.verificationLevel ?? "NONE",
+        allowHttpMutations: [...(values.safety.allowHttpMutations ?? [])],
         allowedOrigins: [...values.safety.allowedOrigins],
         blockedUrlPatterns: [...values.safety.blockedUrlPatterns],
         allowExternalNavigation: values.safety.allowExternalNavigation,
@@ -401,6 +409,7 @@ export function NewCrawlPage() {
                       onClick={() => {
                         form.setValue("target.platform", card.platform);
                         form.setValue("target.adapter", card.adapter);
+                        if (card.platform !== "web") form.setValue("auth", { mode: "none" });
                       }}
                       className={`rounded-control border p-3 text-left ${
                         selected
@@ -431,7 +440,19 @@ export function NewCrawlPage() {
                   <p className="mt-1 text-status-danger-fg">{form.formState.errors.target.entryPoint.message}</p>
                 ) : null}
               </div>
+              {values.target.platform === "electron" || values.target.platform === "tauri" ? (
+                <label className="block space-y-1 font-medium text-text-secondary">CDP endpoint (optional)
+                  <input aria-label="CDP endpoint" {...form.register("target.cdpEndpoint")}
+                    placeholder="http://127.0.0.1:9222"
+                    className="w-full rounded-control border border-border bg-sunken px-3 py-1.5 font-mono text-text-primary" />
+                  <span className="block text-xs font-normal text-text-muted">Attach to an application with remote debugging enabled. Run preflight to check support on this host.</span>
+                </label>
+              ) : null}
             </section>
+          ) : null}
+
+          {showSection(0) && values.target.platform === "web" ? (
+            <AuthenticationFields value={values.auth} onChange={auth => form.setValue("auth", auth)} />
           ) : null}
 
           {showSection(1) ? (
@@ -631,7 +652,7 @@ export function NewCrawlPage() {
                 <div>
                   <label className="block font-medium text-text-secondary">Allowed Origins (comma-separated)</label>
                   <input
-                    value={values.safety.allowedOrigins.join(", ")}
+                    aria-label="Allowed origins" value={values.safety.allowedOrigins.join(", ")}
                     onChange={(e) =>
                       form.setValue(
                         "safety.allowedOrigins",
@@ -647,7 +668,7 @@ export function NewCrawlPage() {
                 <div>
                   <label className="block font-medium text-text-secondary">Blocked URL Patterns (comma-separated)</label>
                   <input
-                    value={values.safety.blockedUrlPatterns.join(", ")}
+                    aria-label="Blocked URL patterns" value={values.safety.blockedUrlPatterns.join(", ")}
                     onChange={(e) =>
                       form.setValue(
                         "safety.blockedUrlPatterns",
@@ -681,12 +702,14 @@ export function NewCrawlPage() {
                 </label>
               </div>
 
+              <SafetyPolicyFields value={values.safety} onChange={safety => form.setValue("safety", safety)} />
+
               {/* Test a URL against real backend safety engine */}
               <div className="rounded-control border border-border bg-sunken p-3">
                 <div className="font-semibold text-text-primary">Test a URL against these rules</div>
                 <div className="mt-2 flex flex-wrap gap-2">
                   <select
-                    value={testMethod}
+                    aria-label="Test request method" value={testMethod}
                     onChange={(e) => setTestMethod(e.target.value)}
                     className="rounded-control border border-border bg-surface px-2 py-1 font-mono"
                   >
@@ -695,14 +718,14 @@ export function NewCrawlPage() {
                     <option value="DELETE">DELETE</option>
                   </select>
                   <input
-                    value={testUrl}
+                    aria-label="Test request URL" value={testUrl}
                     onChange={(e) => setTestUrl(e.target.value)}
                     className="flex-1 rounded-control border border-border bg-surface px-2.5 py-1 font-mono text-text-primary"
                   />
                   <button
                     type="button"
                     onClick={runUrlEval}
-                    className="rounded-control bg-surface-raised px-3 py-1 font-medium text-text-primary hover:bg-accent hover:text-[var(--on-accent)]"
+                    className="rounded-control border border-border bg-surface-raised px-3 py-1 font-medium text-text-primary hover:bg-surface focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
                   >
                     Evaluate
                   </button>
@@ -729,6 +752,10 @@ export function NewCrawlPage() {
           {showSection(4) ? (
             <section className="space-y-4">
               <h2 className="text-sm font-semibold text-text-primary">5. Review & Pre-flight Launch</h2>
+              {validationIssues.length > 0 ? <div role="alert" className="rounded-control border border-status-danger-border bg-status-danger-bg p-3 text-xs text-status-danger-fg">
+                <p className="font-semibold">Resolve these configuration errors before launch:</p>
+                <ul className="mt-1 list-inside list-disc">{validationIssues.map(issue => <li key={issue}>{issue}</li>)}</ul>
+              </div> : null}
               <div className="flex items-center gap-3">
                 <button
                   type="button"

@@ -307,6 +307,14 @@ export function LiveMonitorPage() {
         </div>
       ) : null}
 
+      {liveEvents.some(event => event.type === "network.failure" && event.payload.blockedBySafetyGuard === true) ? (
+        <div role="status" className="rounded-card border border-status-warning-border bg-status-warning-bg p-3 text-sm">
+          <p className="font-semibold text-text-primary">A request was blocked by crawl safety policy</p>
+          <p className="mt-1 break-words text-text-secondary">{[...liveEvents].reverse().find(event => event.type === "network.failure" && event.payload.blockedBySafetyGuard === true)?.message}</p>
+          <p className="mt-1 text-xs text-text-secondary">Submitting credentials does not grant HTTP permission. Review the configured endpoint exceptions and environment verification before starting another crawl.</p>
+        </div>
+      ) : null}
+
       {/* Pending Human Input Action Banner */}
       {pendingInputRequests.length > 0 ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-status-warning-border bg-status-warning-bg p-3 text-xs">

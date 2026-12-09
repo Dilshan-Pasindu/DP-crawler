@@ -107,7 +107,7 @@ export function NetworkWaterfall({
                 >
                   <div
                     className="absolute inset-0 flex items-center justify-center px-1 text-[9px] font-mono text-[var(--on-accent)] opacity-0 group-hover:opacity-100 transition-opacity"
-                    style={{ color: "white", mixBlendMode: "difference" }}
+                    style={{ color: "var(--on-accent)", mixBlendMode: "difference" }}
                   >
                     {req.durationMs !== undefined ? `${req.durationMs}ms` : "—"}
                   </div>

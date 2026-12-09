@@ -50,7 +50,7 @@ const NAV_GROUPS = [
     items: [
       { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
       { to: "/projects", label: "Projects", icon: FolderKanban },
-      { to: "/crawls", label: "Crawl History", icon: History },
+      { to: "/crawls", label: "Crawl History", icon: History, end: true },
       { to: "/crawls/new", label: "New Crawl", icon: PlusCircle },
     ],
   },

@@ -74,6 +74,24 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return body.data;
 }
 
+// Aggregate the existing paginated read API so summary metrics never silently count
+// only the first page. A failed page remains an error, not a partial "total".
+async function requestCollection<T>(url: string): Promise<{ items: T[]; total: number }> {
+  const [pathname, search = ""] = url.split("?");
+  const query = new URLSearchParams(search);
+  query.set("pageSize", "200");
+  query.set("page", "1");
+  const first = await requestJson<{ items: T[]; total: number; pageSize: number }>(`${pathname}?${query}`);
+  const items = [...first.items];
+  const pageSize = first.pageSize || 200;
+  for (let page = 2; page <= Math.ceil(first.total / pageSize); page += 1) {
+    query.set("page", String(page));
+    const next = await requestJson<{ items: T[]; total: number }>(`${pathname}?${query}`);
+    items.push(...next.items);
+  }
+  return { items, total: first.total };
+}
+
 export const dashboardApi = {
   getHealth: () => requestJson<{ status: string; version: string; uptimeMs: number }>("/api/health"),
   getSystemStatus: () =>
@@ -93,7 +111,7 @@ export const dashboardApi = {
     const qs = new URLSearchParams();
     if (params?.q) qs.set("q", params.q);
     if (params?.platform) qs.set("platform", params.platform);
-    return requestJson<{ items: ProjectRecord[]; total: number }>(`/api/projects?${qs.toString()}`);
+    return requestCollection<ProjectRecord>(`/api/projects?${qs.toString()}`);
   },
   getProject: (id: string) => requestJson<ProjectRecord>(`/api/projects/${encodeURIComponent(id)}`),
   createProject: (payload: {
@@ -118,7 +136,7 @@ export const dashboardApi = {
     const qs = new URLSearchParams();
     if (params?.projectId) qs.set("projectId", params.projectId);
     if (params?.state) qs.set("state", params.state);
-    return requestJson<{ items: CrawlSessionRecord[]; total: number }>(`/api/crawls?${qs.toString()}`);
+    return requestCollection<CrawlSessionRecord>(`/api/crawls?${qs.toString()}`);
   },
   getCrawl: (id: string) => requestJson<CrawlSessionRecord>(`/api/crawls/${encodeURIComponent(id)}`),
   launchCrawl: (payload: { projectId: string; config: Omit<CrawlPresetConfig, "id" | "updatedAt"> & { id?: string }; confirmedElevated?: boolean }) =>
@@ -135,6 +153,9 @@ export const dashboardApi = {
       { method: "POST", body: JSON.stringify({ config }) }
     ),
   evaluateUrlSafety: (payload: {
+    entryPoint?: string;
+    verificationLevel?: "NONE" | "LOW" | "MEDIUM" | "HIGH";
+    allowHttpMutations?: readonly { method: string; endpoint: string; reason: string }[];
     url: string;
     allowedOrigins: string[];
     blockedUrlPatterns: string[];
@@ -160,7 +181,7 @@ export const dashboardApi = {
     if (params?.projectId) qs.set("projectId", params.projectId);
     if (params?.sessionId) qs.set("sessionId", params.sessionId);
     if (params?.q) qs.set("q", params.q);
-    return requestJson<{ items: DashboardFindingRecord[]; total: number }>(`/api/findings?${qs.toString()}`);
+    return requestCollection<DashboardFindingRecord>(`/api/findings?${qs.toString()}`);
   },
   patchFindingStatus: (id: string, triageStatus: FindingTriageStatus) =>
     requestJson<{ id: string; triageStatus: FindingTriageStatus }>(`/api/findings/${encodeURIComponent(id)}`, {
@@ -169,7 +190,7 @@ export const dashboardApi = {
     }),
 
   listSessionNetwork: (sessionId: string, failedOnly = false) =>
-    requestJson<{ items: NetworkRequestRecord[]; total: number }>(
+    requestCollection<NetworkRequestRecord>(
       `/api/crawls/${encodeURIComponent(sessionId)}/network?failedOnly=${failedOnly ? "true" : "false"}`
     ),
 
