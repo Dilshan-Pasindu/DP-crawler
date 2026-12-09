@@ -2,6 +2,7 @@ import type { UIAction } from "./actions.js";
 import type { AdapterInfo } from "./capabilities.js";
 import type { SignalEvent } from "./outcome.js";
 import type { UniversalNode } from "./universal-node.js";
+import type { GateType } from "./universal-node.js";
 
 /**
  * Screenshot evidence metadata
@@ -137,6 +138,63 @@ export interface CollectDiagnosticsOptions {
 }
 
 /**
+ * Input field definition for human-in-the-loop requests.
+ */
+export interface InputField {
+  readonly name: string;
+  readonly label: string;
+  readonly type: "text" | "password" | "email" | "tel" | "select" | "checkbox" | "hidden";
+  readonly required: boolean;
+  readonly placeholder?: string;
+  readonly options?: readonly { readonly value: string; readonly label: string }[];
+  readonly sensitive: boolean; // If true, value is redacted in logs/evidence
+  readonly autocomplete?: string;
+}
+
+/**
+ * Request for human input on a gated element.
+ */
+export interface InputRequest {
+  readonly requestId: string;
+  readonly sessionId: string;
+  readonly elementKey: string;
+  readonly gateType: GateType;
+  readonly prompt: string;
+  readonly fields: readonly InputField[];
+  readonly timeoutMs: number;
+  readonly allowSkip: boolean;
+  readonly createdAt: string;
+}
+
+/**
+ * Response to an input request.
+ */
+export interface InputResponse {
+  readonly requestId: string;
+  readonly submitted: boolean;
+  readonly values: Readonly<Record<string, string>>;
+  readonly skipped: boolean;
+  readonly respondedAt: string;
+}
+
+/**
+ * Provider interface for human input requests.
+ * Adapters that support interactive input must implement this.
+ */
+export interface InputProvider {
+  /**
+   * Requests human input for a gated element.
+   * Resolves when user submits or skips, or rejects on timeout/cancellation.
+   */
+  requestInput(request: InputRequest): Promise<InputResponse>;
+
+  /**
+   * Cancels a pending input request.
+   */
+  cancelInput(requestId: string): Promise<void>;
+}
+
+/**
  * Controlled adapter session representing a single target inspection/crawl context.
  */
 export interface AdapterSession {
@@ -188,6 +246,11 @@ export interface AdapterSession {
   restoreState(): Promise<{ readonly ok: boolean; readonly reason?: string }>;
 
   /**
+   * Navigates to a specific URL within the session (browser/webview adapters).
+   */
+  navigate?(url: string): Promise<void>;
+
+  /**
    * Optional hook to finalize trace archives and return redacted session network/console logs.
    */
   collectDiagnostics?(options: CollectDiagnosticsOptions): Promise<SessionDiagnostics | null>;
@@ -196,4 +259,17 @@ export interface AdapterSession {
    * Disposes all underlying browser/process resources cleanly.
    */
   dispose(): Promise<void>;
+
+  /**
+   * Optional: Subscribe to live viewport frames (base64 JPEG/PNG) during active execution.
+   */
+  subscribeLiveFrames?(
+    listener: (frame: { readonly data: string; readonly mimeType: string; readonly url: string }) => void,
+  ): () => void;
+
+  /**
+   * Optional: Provider for human-in-the-loop input requests.
+   * When present, the crawl engine will pause on gated elements and request user input.
+   */
+  readonly inputProvider?: InputProvider;
 }

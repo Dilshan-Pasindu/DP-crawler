@@ -9,7 +9,8 @@ export type Outcome =
   | "OBSCURED"
   | "DEAD"
   | "RESTORE_FAILED"
-  | "NOT_TESTED";
+  | "NOT_TESTED"
+  | "SKIPPED";
 
 /**
  * Attribution source for observed errors.

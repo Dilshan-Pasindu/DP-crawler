@@ -22,6 +22,7 @@ export interface AdapterCapabilities {
   readonly networkObservation: boolean;
   readonly processMonitoring: boolean;
   readonly stateRestore: boolean;
+  readonly fillForm: boolean;
 }
 
 /**
@@ -56,6 +57,8 @@ export function requiredCapabilityForAction(actionType: UIActionType): keyof Ada
       return "focus";
     case "scroll":
       return "scrolling";
+    case "fillForm":
+      return "fillForm";
   }
 }
 

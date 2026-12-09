@@ -189,6 +189,10 @@ export interface TargetDescriptor {
   readonly cdpEndpoint?: string;
   readonly v8InspectorEndpoint?: string;
   readonly isRemote: boolean;
+  /** When false, launches a visible GUI browser window (default true). */
+  readonly headless?: boolean;
+  /** When true, streams periodic live viewport frames to dashboard observers. */
+  readonly liveStream?: boolean;
   readonly safety: TargetSafetyConfig;
   readonly auth?: TargetAuthConfig;
   readonly evidence?: TargetEvidenceConfig;
