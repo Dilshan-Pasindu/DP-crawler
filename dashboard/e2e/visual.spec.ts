@@ -22,11 +22,17 @@ const PAGES = [
 
 test.describe.configure({ retries: 1 });
 
+test.beforeEach(async ({ page }) => {
+  // Stabilize relative-date layout without replacing backend records.
+  await page.clock.setFixedTime(new Date("2026-12-09T04:30:00Z"));
+});
+
 for (const viewport of VIEWPORTS) {
   for (const page of PAGES) {
     test(`Visual: ${page.name} @ ${viewport.name}`, async ({ page: pg }) => {
       await pg.setViewportSize({ width: viewport.width, height: viewport.height });
       await pg.goto(page.path, { waitUntil: "networkidle" });
+      await expect(pg.locator("main h1")).toBeVisible();
 
       // Wait for animations to settle
       await pg.waitForTimeout(500);
@@ -58,6 +64,7 @@ test.describe("Theme Variations", () => {
         await pg.emulateMedia({ colorScheme: theme });
         await pg.addInitScript(theme => localStorage.setItem("dp-crawler-theme", theme), theme);
         await pg.goto(page.path, { waitUntil: "networkidle" });
+        await expect(pg.locator("main h1")).toBeVisible();
         await pg.waitForTimeout(500);
 
         await pg.addStyleTag({
@@ -82,9 +89,11 @@ test.describe("Component States", () => {
   test("Button variants", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/settings", { waitUntil: "networkidle" });
+    await expect(page.locator("main h1")).toBeVisible();
     await page.waitForTimeout(500);
 
     await expect(page.locator("body")).toHaveScreenshot("buttons-states.png", {
+      mask: [page.locator("[data-testid=backend-uptime]")],
       maxDiffPixels: 50,
       threshold: 0.2,
     });
@@ -93,6 +102,7 @@ test.describe("Component States", () => {
   test("Form input states", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/crawls/new", { waitUntil: "networkidle" });
+    await expect(page.locator("main h1")).toBeVisible();
     await page.waitForTimeout(500);
 
     // Focus an input to capture focus state
