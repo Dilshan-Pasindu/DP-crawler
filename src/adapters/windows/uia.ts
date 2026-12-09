@@ -85,6 +85,7 @@ export class WindowsUiaAdapter implements PlatformAdapter {
       networkObservation: false,
       processMonitoring: true,
       stateRestore: true,
+      fillForm: false,
     },
   };
 

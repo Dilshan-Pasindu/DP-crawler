@@ -231,6 +231,17 @@ export class WebSignalCollector {
             origin: url,
           },
         });
+      } else if (
+        sameOrigin &&
+        status < 400 &&
+        (req.resourceType() === "fetch" || req.resourceType() === "xhr")
+      ) {
+        this.windowSignals.push({
+          kind: "state-change",
+          detail: `${req.method()} ${url} responded ${status}`,
+          inClickedSubtree: false,
+          origin: url,
+        });
       }
     });
 

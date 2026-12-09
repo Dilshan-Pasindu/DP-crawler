@@ -127,6 +127,44 @@ async function checkLocatorObscured(locator: Locator): Promise<boolean> {
   }`);
 }
 
+const DOM_DIGEST_SCRIPT = `(() => {
+  const body = document.body;
+  if (!body) return "";
+  const html = body.innerHTML || "";
+  let hash = 2166136261;
+  for (let i = 0; i < html.length; i += 1) {
+    hash ^= html.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (body.innerText || "") + "|" + html.length + "|" + (hash >>> 0).toString(16);
+})()`;
+
+async function highlightLocator(page: Page, locator: Locator, enabled: boolean): Promise<() => Promise<void>> {
+  if (!enabled) return async () => {};
+  try {
+    const session = (page as { getSession?: () => { send: (m: string, p?: Record<string, unknown>) => Promise<unknown> } }).getSession?.();
+    if (!session) return async () => {};
+    await session.send("Overlay.enable").catch(() => {});
+    const handle = await locator.elementHandle().catch(() => null);
+    const nodeInfo = (handle as { node?: { objectId?: string; backendNodeId?: number } } | null)?.node;
+    if (nodeInfo?.objectId || nodeInfo?.backendNodeId) {
+      await session.send("Overlay.highlightNode", {
+        ...(nodeInfo.objectId ? { objectId: nodeInfo.objectId } : { backendNodeId: nodeInfo.backendNodeId }),
+        highlightConfig: {
+          showInfo: true,
+          contentColor: { r: 59, g: 130, b: 246, a: 0.25 },
+          borderColor: { r: 59, g: 130, b: 246, a: 0.9 },
+        },
+      }).catch(() => {});
+    }
+    return async () => {
+      await session.send("Overlay.hideHighlight").catch(() => {});
+    };
+  } catch {
+    return async () => {};
+  }
+}
+
 /**
  * Executes a Playwright interaction safely without `force: true`:
  * resolve -> scrollIntoView -> visibility/enabled -> hit-test -> execute.
@@ -136,8 +174,9 @@ export async function executeWebAction(params: {
   readonly node: UniversalNode;
   readonly action: UIAction;
   readonly signals: WebSignalCollector;
+  readonly highlightElement?: boolean;
 }): Promise<InteractionExecutionResult> {
-  const { page, node, action, signals } = params;
+  const { page, node, action, signals, highlightElement = false } = params;
   const resolved = await resolveUniqueWebLocator(page, node);
   if (resolved === null) {
     return {
@@ -195,15 +234,14 @@ export async function executeWebAction(params: {
   }
 
   await signals.beginInteractionWindow();
-  const preDomDigest = await page
-    .evaluate("() => `${document.body?.innerText ?? \"\"}|${document.body?.innerHTML.length ?? 0}`")
-    .catch(() => "");
+  const preDomDigest = await page.evaluate(DOM_DIGEST_SCRIPT).catch(() => "");
   const preHtmlSig =
     (await locator.count().catch(() => 0)) === 1
       ? await locator.evaluate("el => el.outerHTML.slice(0, 200)").catch(() => "")
       : "";
   const preUrl = page.url();
   let dispatchStarted = false;
+  const clearHighlight = await highlightLocator(page, locator, highlightElement);
 
   try {
     dispatchStarted = true;
@@ -231,6 +269,7 @@ export async function executeWebAction(params: {
         break;
     }
   } catch (err) {
+    await clearHighlight();
     const message = err instanceof Error ? err.message : String(err);
     const collected = await signals.collectWindowSignals(node.key);
     const isPointerIntercept =
@@ -261,7 +300,18 @@ export async function executeWebAction(params: {
     };
   }
 
+  await clearHighlight();
   await page.waitForTimeout(150);
+
+  // If network requests are still in-flight (e.g. async login / API submit), wait up to ~1200ms for settle
+  const getInFlight = (page as { getInFlightRequestCount?: () => number }).getInFlightRequestCount;
+  if (typeof getInFlight === "function") {
+    const settleDeadline = Date.now() + 1200;
+    while (getInFlight.call(page) > 0 && Date.now() < settleDeadline) {
+      await page.waitForTimeout(100);
+    }
+  }
+
   const collected = await signals.collectWindowSignals(node.key);
 
   const postUrl = page.url();
@@ -270,9 +320,16 @@ export async function executeWebAction(params: {
     postCount === 1
       ? await locator.evaluate("el => el.outerHTML.slice(0, 200)").catch(() => "")
       : "";
-  const postDomDigest = await page
-    .evaluate("() => `${document.body?.innerText ?? \"\"}|${document.body?.innerHTML.length ?? 0}`")
-    .catch(() => "");
+  const postDomDigest = await page.evaluate(DOM_DIGEST_SCRIPT).catch(() => "");
+
+  if (postUrl !== preUrl && !collected.some((s) => s.kind === "navigation" || s.kind === "url-change")) {
+    collected.push({
+      kind: "url-change",
+      targetKey: node.key,
+      detail: `URL changed to ${postUrl}`,
+      inClickedSubtree: false,
+    });
+  }
 
   if (postUrl === preUrl && ((postHtmlSig !== "" && postHtmlSig !== preHtmlSig) || postCount === 0)) {
     collected.push({
@@ -291,6 +348,30 @@ export async function executeWebAction(params: {
       detail: "Page DOM state updated after interaction",
       inClickedSubtree: false,
     });
+  }
+
+  // If clicking a form submit button produced zero reactions because HTML5 constraint validation blocked submit,
+  // classify honestly as incomplete-form rather than a dead button.
+  if (action.type === "invoke" && collected.length === 0 && postUrl === preUrl && postCount === 1) {
+    const blockedByNativeValidation = await locator
+      .evaluate(`el => {
+        const form = el.form || el.closest('form');
+        if (!form) return false;
+        const isSubmit = el.tagName === 'BUTTON' ? (el.type === 'submit' || !el.hasAttribute('type')) : el.type === 'submit';
+        return isSubmit && !form.noValidate && typeof form.checkValidity === 'function' && !form.checkValidity();
+      }`)
+      .catch(() => false);
+    if (blockedByNativeValidation) {
+      return {
+        attempted: true,
+        succeeded: false,
+        obscured: false,
+        unstable: false,
+        dispatchMayHaveHappened: false,
+        unsupportedReason: "Form requires valid input before submission",
+        signals: collected,
+      };
+    }
   }
 
   return {

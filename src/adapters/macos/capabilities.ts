@@ -21,6 +21,7 @@ export const MACOS_AX_CAPABILITIES: AdapterCapabilities = {
   networkObservation: false,
   processMonitoring: true,
   stateRestore: false,
+  fillForm: false,
 };
 
 export const MACOS_AX_LIMITATIONS: readonly string[] = [

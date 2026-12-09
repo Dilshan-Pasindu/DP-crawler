@@ -21,6 +21,7 @@ export const TAURI_WINDOWS_WEBVIEW2_CAPABILITIES: AdapterCapabilities = {
   networkObservation: true,
   processMonitoring: false,
   stateRestore: false,
+  fillForm: false,
 };
 
 /**
@@ -44,6 +45,7 @@ export const TAURI_MACOS_WKWEBVIEW_CAPABILITIES: AdapterCapabilities = {
   networkObservation: false,
   processMonitoring: false,
   stateRestore: false,
+  fillForm: false,
 };
 
 export function getCapabilitiesForTauriPlatform(platform: Platform): AdapterCapabilities {

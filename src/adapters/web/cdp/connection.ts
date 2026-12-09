@@ -6,33 +6,21 @@ import type { CDPMessage, CDPResponse, CDPEvent, LaunchOptions } from "./types.j
 import { WebSocket } from "ws";
 import { spawn, ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 /**
- * Resolves a Chrome/Chromium executable path from env vars, standard OS install paths,
- * or the local Playwright browser cache.
+ * Resolves a Chrome/Chromium executable path from env vars, the local Playwright
+ * browser cache (preferred for clean automation), or standard OS install paths.
  */
-export function resolveChromiumExecutablePath(): string | null {
-  const directCandidates = [
+export function resolveChromiumExecutablePath(preferHeaded = false): string | null {
+  const envCandidates = [
     process.env.CHROMIUM_PATH,
     process.env.PLAYWRIGHT_CHROMIUM_PATH,
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-    "/usr/bin/google-chrome",
-    "/usr/bin/google-chrome-stable",
-    "/snap/bin/chromium",
-    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-    ...(process.env.USERNAME
-      ? [`C:\\Users\\${process.env.USERNAME}\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe`]
-      : []),
   ].filter((p): p is string => typeof p === "string" && p.length > 0);
 
-  for (const candidate of directCandidates) {
+  for (const candidate of envCandidates) {
     if (existsSync(candidate)) {
       return candidate;
     }
@@ -45,26 +33,34 @@ export function resolveChromiumExecutablePath(): string | null {
     ...(process.env.LOCALAPPDATA ? [path.join(process.env.LOCALAPPDATA, "ms-playwright")] : []),
   ].filter((p): p is string => typeof p === "string" && p.length > 0);
 
+  const headlessShellFallbacks: string[] = [];
+
   for (const cacheRoot of cacheRoots) {
     if (!existsSync(cacheRoot)) continue;
     try {
       const dirs = readdirSync(cacheRoot).filter((d) => d.startsWith("chromium")).sort().reverse();
       for (const dir of dirs) {
         const base = path.join(cacheRoot, dir);
-        const subCandidates = [
+        const guiCandidates = [
           path.join(base, "chrome-mac-arm64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
+          path.join(base, "chrome-mac-x64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
           path.join(base, "chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"),
-          path.join(base, "chrome-headless-shell-mac-arm64", "chrome-headless-shell"),
-          path.join(base, "chrome-headless-shell-mac-x64", "chrome-headless-shell"),
           path.join(base, "chrome-linux", "chrome"),
           path.join(base, "chrome-linux64", "chrome"),
-          path.join(base, "chrome-headless-shell-linux64", "chrome-headless-shell"),
           path.join(base, "chrome-win", "chrome.exe"),
           path.join(base, "chrome-win64", "chrome.exe"),
+        ];
+        for (const sub of guiCandidates) {
+          if (existsSync(sub)) return sub;
+        }
+        const shellCandidates = [
+          path.join(base, "chrome-headless-shell-mac-arm64", "chrome-headless-shell"),
+          path.join(base, "chrome-headless-shell-mac-x64", "chrome-headless-shell"),
+          path.join(base, "chrome-headless-shell-linux64", "chrome-headless-shell"),
           path.join(base, "chrome-headless-shell-win64", "chrome-headless-shell.exe"),
         ];
-        for (const sub of subCandidates) {
-          if (existsSync(sub)) return sub;
+        for (const sub of shellCandidates) {
+          if (existsSync(sub)) headlessShellFallbacks.push(sub);
         }
       }
     } catch {
@@ -72,7 +68,31 @@ export function resolveChromiumExecutablePath(): string | null {
     }
   }
 
-  return null;
+  const systemCandidates = [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/snap/bin/chromium",
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+    ...(process.env.USERNAME
+      ? [`C:\\Users\\${process.env.USERNAME}\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe`]
+      : []),
+  ];
+
+  for (const candidate of systemCandidates) {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+
+  if (!preferHeaded && headlessShellFallbacks.length > 0) {
+    return headlessShellFallbacks[0]!;
+  }
+  return headlessShellFallbacks[0] ?? null;
 }
 
 interface PendingRequest {
@@ -93,6 +113,7 @@ export class CDPConnection {
   private reconnectAttempts = 0;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private maxReconnectAttempts = 3;
+  private tempUserDataDir: string | null = null;
 
   constructor(private readonly options: LaunchOptions = {}) {}
 
@@ -110,7 +131,12 @@ export class CDPConnection {
   }
 
   private async launchAndConnect(): Promise<void> {
-    const executablePath = this.options.executablePath ?? await this.findChromium();
+    const preferHeaded = this.options.headless === false;
+    const executablePath = this.options.executablePath ?? await this.findChromium(preferHeaded);
+    const customArgs = this.options.args ?? [];
+    const hasUserDataDir = customArgs.some(
+      (a) => a === "--user-data-dir" || a.startsWith("--user-data-dir="),
+    );
     const args = [
       "--remote-debugging-port=0",
       "--no-first-run",
@@ -123,8 +149,13 @@ export class CDPConnection {
       "--disable-renderer-backgrounding",
       "--disable-features=TranslateUI,BlinkGenPropertyTrees",
       "--disable-ipc-flooding-protection",
-      ...(this.options.args ?? []),
+      ...customArgs,
     ];
+
+    if (!hasUserDataDir) {
+      this.tempUserDataDir = mkdtempSync(path.join(os.tmpdir(), "dp-crawler-cdp-"));
+      args.push(`--user-data-dir=${this.tempUserDataDir}`);
+    }
 
     if (this.options.headless !== false) {
       args.push("--headless=new");
@@ -140,6 +171,9 @@ export class CDPConnection {
         env,
         stdio: ["ignore", "pipe", "pipe"],
       });
+      this.process.once("exit", () => {
+        this.cleanupTempUserDataDir();
+      });
 
       let settled = false;
       let outputBuf = "";
@@ -152,6 +186,7 @@ export class CDPConnection {
         if (this.process && !this.process.killed) {
           this.process.kill("SIGTERM");
         }
+        this.cleanupTempUserDataDir();
         reject(err);
       };
 
@@ -187,8 +222,8 @@ export class CDPConnection {
     });
   }
 
-  private async findChromium(): Promise<string> {
-    const resolved = resolveChromiumExecutablePath();
+  private async findChromium(preferHeaded = false): Promise<string> {
+    const resolved = resolveChromiumExecutablePath(preferHeaded);
     if (resolved) {
       return resolved;
     }
@@ -356,12 +391,24 @@ export class CDPConnection {
       this.process.kill();
       this.process = null;
     }
+    this.cleanupTempUserDataDir();
     for (const pending of this.pendingRequests.values()) {
       clearTimeout(pending.timeout);
       pending.reject(new Error("CDP connection disconnected"));
     }
     this.pendingRequests.clear();
     this.eventListeners.clear();
+  }
+
+  private cleanupTempUserDataDir(): void {
+    const dir = this.tempUserDataDir;
+    if (!dir) return;
+    this.tempUserDataDir = null;
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup; OS may still hold lock briefly while Chrome exits
+    }
   }
 
   getEndpointUrl(): string | null {

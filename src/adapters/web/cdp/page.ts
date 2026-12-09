@@ -145,6 +145,7 @@ export class CDPPage implements Page {
   private closeListeners = new Set<() => void>();
   private requestIdToRequest = new Map<string, CDPRequest>();
   private requestIdToResponse = new Map<string, CDPResponse>();
+  private inFlightRequestIds = new Set<string>();
   private nextRequestId = 0;
   private routeHandlers = new Map<string, { url: string | RegExp | ((url: string) => boolean); handler: (route: Route) => Promise<void> }>();
   private wsRouteHandlers = new Map<string, { url: string | RegExp | ((url: string) => boolean); handler: (route: WebSocketRoute) => Promise<void> }>();
@@ -278,6 +279,17 @@ export class CDPPage implements Page {
     cdpSession.on("Page.frameNavigated", (event: any) => {
       const frame = event.params.frame;
       this.handleFrameNavigated(frame);
+    });
+
+    cdpSession.on("Page.navigatedWithinDocument", (event: any) => {
+      const url = event.params?.url;
+      if (typeof url === "string" && url.length > 0) {
+        this._url = url;
+        this._mainFrame.updateFromCDP({ id: "main", url });
+        for (const listener of this.frameNavigatedListeners) {
+          listener(this._mainFrame);
+        }
+      }
     });
 
     cdpSession.on("Page.frameAttached", (event: any) => {
@@ -445,6 +457,7 @@ export class CDPPage implements Page {
       request.setRedirectedFrom(prev);
     }
     this.requestIdToRequest.set(event.requestId, request);
+    this.inFlightRequestIds.add(event.requestId);
   }
 
   private handleRequestWillBeSentExtraInfo(event: RequestWillBeSentExtraInfoEvent): void {
@@ -455,6 +468,7 @@ export class CDPPage implements Page {
   }
 
   private handleResponseReceived(event: ResponseReceivedEvent): void {
+    this.inFlightRequestIds.delete(event.requestId);
     const request = this.requestIdToRequest.get(event.requestId);
     if (!request) return;
 
@@ -468,6 +482,7 @@ export class CDPPage implements Page {
   }
 
   private handleLoadingFailed(event: LoadingFailedEvent): void {
+    this.inFlightRequestIds.delete(event.requestId);
     const request = this.requestIdToRequest.get(event.requestId);
     if (!request) return;
 
@@ -1148,6 +1163,10 @@ export class CDPPage implements Page {
   // Missing Page methods
   opener(): Page | null {
     return null;
+  }
+
+  getInFlightRequestCount(): number {
+    return this.inFlightRequestIds.size;
   }
 
   async bringToFront(): Promise<void> {

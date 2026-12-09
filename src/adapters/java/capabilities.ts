@@ -17,6 +17,7 @@ export const JAVA_MACOS_AX_CAPABILITIES: AdapterCapabilities = {
   networkObservation: false,
   processMonitoring: true,
   stateRestore: false,
+  fillForm: false,
 };
 
 export const JAVA_WINDOWS_JAB_CAPABILITIES: AdapterCapabilities = {
@@ -36,6 +37,7 @@ export const JAVA_WINDOWS_JAB_CAPABILITIES: AdapterCapabilities = {
   networkObservation: false,
   processMonitoring: true,
   stateRestore: false,
+  fillForm: false,
 };
 
 export const JAVA_DESKTOP_LIMITATIONS: readonly string[] = [

@@ -107,6 +107,18 @@ export function convertAXTreeToNodes(
 
   const axNodes: UniversalNode[] = [];
 
+  const hasDomForm = domNodes.some((n) => n.role === "form");
+  const hasDomInputs = domNodes.some((n) => n.role === "textbox" || n.role === "combobox" || n.role === "checkbox");
+
+  const isShadowDateWidget = (role: string, name: string): boolean => {
+    const trimmed = name.trim();
+    if (role === "button" && /^Show (date|time|month|week) picker$/i.test(trimmed)) return true;
+    if (role === "spinbutton" && /^(Year|Month|Day|Hours|Minutes|Seconds|Milliseconds|AM\/PM)$/i.test(trimmed)) {
+      return true;
+    }
+    return false;
+  };
+
   for (const axNode of axTree.nodes) {
     // Try to match with DOM node
     let matchedDom: UniversalNode | undefined;
@@ -115,15 +127,20 @@ export function convertAXTreeToNodes(
       matchedDom = domByBackendId.get(axNode.backendDOMNodeId);
     }
 
-    if (!matchedDom && axNode.name?.value) {
+    const rawName = axNode.name?.value ?? "";
+    const rawRole = axNode.role?.value ?? "";
+
+    if (!matchedDom && rawName) {
       // Fallback: match by name and role
-      const nameValue = axNode.name.value;
-      const roleValue = axNode.role?.value ?? "";
       matchedDom = domNodes.find(
         (n) =>
-          normalizeName(n.name) === normalizeName(nameValue) &&
-          normalizeName(n.role) === normalizeName(roleValue)
+          normalizeName(n.name) === normalizeName(rawName) &&
+          normalizeName(n.role) === normalizeName(rawRole)
       );
+    }
+
+    if (!matchedDom && rawRole === "textbox" && /^[•*\s]+$/.test(rawName)) {
+      matchedDom = domNodes.find((n) => n.inputType === "password");
     }
 
     if (matchedDom) {
@@ -138,6 +155,14 @@ export function convertAXTreeToNodes(
         identityConfidence: upgradeConfidence(matchedDom.identityConfidence),
       });
     } else {
+      if (isShadowDateWidget(rawRole, rawName)) {
+        continue;
+      }
+      // Do not emit standalone unmatched ax-tree form inputs when DOM already captured the page's form/inputs,
+      // otherwise they lack ownedByFormKey and bypass form gating.
+      if ((hasDomForm || hasDomInputs) && (rawRole === "textbox" || rawRole === "searchbox" || rawRole === "spinbutton")) {
+        continue;
+      }
       // New accessibility-only node
       const universalNode = axNodeToUniversalNode(axNode, axTree);
       if (universalNode) {

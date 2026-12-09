@@ -70,6 +70,7 @@ export class CdpWebAdapter implements PlatformAdapter {
       networkObservation: true,
       processMonitoring: false,
       stateRestore: true,
+      fillForm: true,
     },
   };
 
@@ -77,7 +78,7 @@ export class CdpWebAdapter implements PlatformAdapter {
     readonly available: boolean;
     readonly details: readonly string[];
   }> {
-    const executablePath = target.executablePath ?? resolveChromiumExecutablePath();
+    const executablePath = target.executablePath ?? resolveChromiumExecutablePath(target.headless === false);
 
     if (!executablePath || !existsSync(executablePath)) {
       return {
@@ -96,17 +97,18 @@ export class CdpWebAdapter implements PlatformAdapter {
 
   async openSession(target: TargetDescriptor): Promise<AdapterSession> {
     const contextOptions = buildContextOptions(target);
+    const headless = target.headless ?? true;
     const launchOptions: {
       headless: boolean;
       executablePath?: string;
       args: string[];
     } = {
-      headless: true,
+      headless,
       args: [
         "--no-sandbox",
         "--disable-setuid-sandbox",
         "--disable-dev-shm-usage",
-        "--disable-gpu",
+        ...(headless ? ["--disable-gpu"] : ["--window-size=1280,860"]),
       ],
     };
     if (target.executablePath !== undefined) {
@@ -153,6 +155,57 @@ export class CdpWebAdapter implements PlatformAdapter {
       const scrollLimitedLocations = new Set<string>();
       const activeContext = context;
 
+      // Session object with lastSnapshot for form filling
+      const session = {
+        lastSnapshot: null as StateSnapshot | null,
+      };
+
+      const liveFrameListeners = new Set<
+        (frame: { readonly data: string; readonly mimeType: string; readonly url: string }) => void
+      >();
+      let screencastActive = false;
+      let lastFrameSentAt = 0;
+
+      const startScreencastIfNeeded = async () => {
+        if (screencastActive) return;
+        screencastActive = true;
+        try {
+          const cdpSess = page.getSession();
+          cdpSess.on("Page.screencastFrame", (evt) => {
+            const params = evt.params as { data?: string; sessionId?: number } | undefined;
+            const frameSessionId = params?.sessionId;
+            if (typeof frameSessionId === "number") {
+              void cdpSess.send("Page.screencastFrameAck", { sessionId: frameSessionId }).catch(() => {});
+            }
+            const now = Date.now();
+            if (params?.data && liveFrameListeners.size > 0 && now - lastFrameSentAt >= 300) {
+              lastFrameSentAt = now;
+              const frameObj = {
+                data: params.data,
+                mimeType: "image/jpeg",
+                url: page.url(),
+              };
+              for (const fn of liveFrameListeners) {
+                try {
+                  fn(frameObj);
+                } catch {
+                  // isolate listener errors
+                }
+              }
+            }
+          });
+          await cdpSess.send("Page.startScreencast", {
+            format: "jpeg",
+            quality: 60,
+            maxWidth: 1280,
+            maxHeight: 800,
+            everyNthFrame: 2,
+          });
+        } catch {
+          screencastActive = false;
+        }
+      };
+
       return {
         sessionId,
         adapterInfo,
@@ -187,6 +240,8 @@ export class CdpWebAdapter implements PlatformAdapter {
           if (snap.scrollLimitReached === true) {
             scrollLimitedLocations.add(currentUrl);
           }
+          // Store last snapshot for form filling field resolution
+          (session as any).lastSnapshot = snap;
           return snap;
         },
 
@@ -195,7 +250,43 @@ export class CdpWebAdapter implements PlatformAdapter {
         },
 
         async executeAction(node: UniversalNode, action: UIAction): Promise<InteractionExecutionResult> {
-          return executeWebAction({ page, node, action, signals });
+          return executeWebAction({
+            page,
+            node,
+            action,
+            signals,
+            highlightElement: !headless || target.liveStream === true,
+          });
+        },
+
+        async navigate(url: string): Promise<void> {
+          await page.goto(url, { waitUntil: "domcontentloaded" });
+          // Wait for SPA hydration / initial auth redirect up to ~2.5s instead of fixed blind wait
+          const hydrateDeadline = Date.now() + 2500;
+          let sawInteractive = false;
+          while (Date.now() < hydrateDeadline) {
+            const state = await page
+              .evaluate(`(() => ({
+                ready: document.readyState,
+                interactive: document.querySelectorAll('button, a[href], input, select, textarea, form, [role="button"], [role="link"]').length,
+                textLen: (document.body?.innerText || '').trim().length
+              }))()`)
+              .catch(() => ({ ready: "complete", interactive: 0, textLen: 0 })) as {
+              ready: string;
+              interactive: number;
+              textLen: number;
+            };
+            if (state.interactive > 0) {
+              sawInteractive = true;
+              break;
+            }
+            if (state.ready === "complete" && state.textLen > 0 && Date.now() > hydrateDeadline - 1500) {
+              break;
+            }
+            await page.waitForTimeout(100);
+          }
+          await page.waitForTimeout(sawInteractive ? 200 : 100);
+          await assertSessionAuthenticated(page, target, null);
         },
 
         async captureScreenshot(label: string): Promise<string | null> {
@@ -394,7 +485,22 @@ export class CdpWebAdapter implements PlatformAdapter {
           };
         },
 
+        subscribeLiveFrames(
+          listener: (frame: { readonly data: string; readonly mimeType: string; readonly url: string }) => void,
+        ): () => void {
+          liveFrameListeners.add(listener);
+          void startScreencastIfNeeded();
+          return () => {
+            liveFrameListeners.delete(listener);
+          };
+        },
+
         async dispose(): Promise<void> {
+          if (screencastActive) {
+            screencastActive = false;
+            await page.getSession().send("Page.stopScreencast").catch(() => {});
+          }
+          liveFrameListeners.clear();
           if (tracingActive) {
             tracingActive = false;
             await activeContext.tracing.stop().catch(() => {});

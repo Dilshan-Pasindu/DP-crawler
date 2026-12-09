@@ -280,20 +280,41 @@ export class CDPLocator implements Locator {
   private async fillElement(node: LocatorNode, value: string, options?: FillOptions): Promise<void> {
     const frameSession = this.page.getSession();
 
-    // Focus the element first
-    await frameSession.send("DOM.focus", { objectId: node.objectId });
+    // Try to focus the element first (may fail for readonly/disabled elements)
+    try {
+      await frameSession.send("DOM.focus", { objectId: node.objectId });
+    } catch {
+      // Element might not be focusable (readonly, etc.), continue anyway
+    }
 
-    // Clear existing value
-    await frameSession.send("Input.insertText", { text: "" });
-
-    // Set value via JavaScript
-    await frameSession.send("Runtime.callFunctionOn", {
+    // Set value using the native prototype setter so React/Vue controlled inputs update reliably
+    const result = await frameSession.send("Runtime.callFunctionOn", {
       objectId: node.objectId,
-      functionDeclaration: `(function(value) { this.value = value; this.dispatchEvent(new Event('input', { bubbles: true })); this.dispatchEvent(new Event('change', { bubbles: true })); })`,
+      functionDeclaration: `(function(value) {
+        if (this.disabled || this.readOnly) {
+          return { ok: false, reason: "Element is disabled or readOnly" };
+        }
+        const proto = this instanceof HTMLTextAreaElement
+          ? HTMLTextAreaElement.prototype
+          : HTMLInputElement.prototype;
+        const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (descriptor && typeof descriptor.set === 'function') {
+          descriptor.set.call(this, value);
+        } else {
+          this.value = value;
+        }
+        this.dispatchEvent(new Event('input', { bubbles: true }));
+        this.dispatchEvent(new Event('change', { bubbles: true }));
+        return { ok: true };
+      })`,
       arguments: [{ value }],
       returnByValue: true,
       awaitPromise: true,
     });
+    const val = (result.result?.result as { value?: { ok?: boolean; reason?: string } } | undefined)?.value;
+    if (val && val.ok === false) {
+      throw new Error(val.reason ?? "Cannot fill read-only or disabled element");
+    }
   }
 
   async selectOption(values: string | string[], options?: SelectOptionOptions): Promise<void> {

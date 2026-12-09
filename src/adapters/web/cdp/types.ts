@@ -320,6 +320,7 @@ export interface Page {
   frames(): Frame[];
   opener(): Page | null;
   bringToFront(): Promise<void>;
+  getInFlightRequestCount?(): number;
   keyboard: Keyboard;
   mouse: Mouse;
   touchscreen: Touchscreen;
