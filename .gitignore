@@ -29,8 +29,9 @@ obj/
 target/
 *.class
 
-# Ad-hoc root debug scripts
+# Ad-hoc debug scripts
 /test-*.cjs
+/scripts/debug/
 
 # Environment variables & secrets
 .env
