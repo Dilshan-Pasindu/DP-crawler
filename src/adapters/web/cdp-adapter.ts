@@ -472,7 +472,7 @@ export class CdpWebAdapter implements PlatformAdapter {
               await activeContext.tracing.stop().catch(() => {});
             } else {
               mkdirSync(evidenceRunDir, { recursive: true });
-              const outTracePath = path.join(evidenceRunDir, "trace.zip");
+              const outTracePath = path.join(evidenceRunDir, "trace.json");
               await activeContext.tracing.stop({ path: outTracePath });
               tracePath = outTracePath;
             }

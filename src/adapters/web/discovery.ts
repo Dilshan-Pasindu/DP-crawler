@@ -107,10 +107,13 @@ const EXTRACT_ELEMENTS_SCRIPT = `(() => {
       const label = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
       if (label && label.textContent?.trim()) return label.textContent.trim();
     }
+    const implicitLabel = el.closest('label');
+    if (implicitLabel?.textContent?.trim()) return implicitLabel.textContent.trim();
     const text = (el.textContent || '').trim();
     if (text) return text;
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-      return (el.placeholder || el.value || '').trim();
+      // A mutable (possibly secret) input value must never become its identity.
+      return (el.placeholder || el.getAttribute('name') || '').trim();
     }
     return (el.getAttribute('title') || '').trim();
   };

@@ -77,23 +77,23 @@ export function evaluateHttpRequestSafety(
   const isExplicitlyAllowedMutation = target.safety.network.allowHttpMutations.some(
     (rule) =>
       rule.method.toUpperCase() === upperMethod &&
-      lowerPath.includes(rule.endpoint.toLowerCase()),
+      (rule.match === "exact" ? parsed.pathname === rule.endpoint : lowerPath.includes(rule.endpoint.toLowerCase())),
   );
 
   if (isExplicitlyAllowedMutation) {
     const envVerified =
       target.safety.verificationLevel === "HIGH" || target.safety.verificationLevel === "MEDIUM";
-    if (!envVerified && !target.safety.allowMutationsOnVerifiedEnv) {
-      return {
-        allowed: false,
-        reason: `Allowlisted mutation blocked on unverified environment: ${upperMethod} ${parsed.pathname}`,
-      };
+    if (!envVerified) {
+      return { allowed: false, reason: `Allowlisted mutation blocked: environment verification must be MEDIUM or HIGH (${upperMethod} ${parsed.pathname})` };
+    }
+    if (!target.safety.allowMutationsOnVerifiedEnv) {
+      return { allowed: false, reason: `Allowlisted mutation blocked: explicit mutation permission is disabled (${upperMethod} ${parsed.pathname})` };
     }
     return { allowed: true, reason: "Explicitly allowlisted mutation" };
   }
 
   if (MUTATING_METHODS.has(upperMethod)) {
-    return { allowed: false, reason: `Unknown HTTP mutation blocked: ${upperMethod} ${parsed.pathname}` };
+    return { allowed: false, reason: `HTTP mutation blocked: no approved ${upperMethod} exception for ${parsed.pathname}. Configure an exact endpoint exception, mutation permission, and verified test environment.` };
   }
 
   // Never assume GET is read-only

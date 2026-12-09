@@ -42,14 +42,20 @@ export class ExplorationQueue {
    * Enqueues an item if within depth bounds and not previously queued for this element/action.
    * Upgrades an unvisited queued item if rediscovery reveals it became visible and enabled.
    */
+  private key(item: QueueItem): string {
+    // Replaying controls in a changed state requires restoration-aware scheduling.
+    // Until that exploration phase is implemented, preserve once-per-run dispatch.
+    return `${item.node.key}::${item.action.type}`;
+  }
+
   enqueue(item: QueueItem): boolean {
     if (item.depth > this.limits.maxDepth) {
       return false;
     }
-    const dedupKey = `${item.node.key}::${item.action.type}`;
+    const dedupKey = this.key(item);
     if (this.seenKeys.has(dedupKey)) {
       const pendingIndex = this.items.findIndex(
-        (existing) => `${existing.node.key}::${existing.action.type}` === dedupKey,
+        (existing) => this.key(existing) === dedupKey,
       );
       if (pendingIndex >= 0) {
         const existing = this.items[pendingIndex];

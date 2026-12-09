@@ -240,6 +240,18 @@ export function evaluateSafety(params: {
     };
   }
 
+  if (node.destination && safety.allowExternalNavigation === false) {
+    try {
+      if (new URL(node.destination, target.entryPoint).origin !== new URL(target.entryPoint).origin) {
+        return { allowed: false, ruleLayer: "target-restriction", reason: "External navigation is disabled; enable it and list the destination origin explicitly" };
+      }
+    } catch { /* Non-URL native destinations are checked by their adapter. */ }
+  }
+  if (!humanAuthorizedInput && safety.allowFormSubmission === false &&
+      (action.type === "fillForm" || (action.type === "invoke" && node.inputType === "submit"))) {
+    return { allowed: false, ruleLayer: "target-restriction", reason: "Automatic form submissions are disabled; use a human input request or explicitly permit the form" };
+  }
+
   const targetMatches = findMatchedTerms(candidateFields, safety.targetDenyTerms);
   if (targetMatches.length > 0) {
     return {

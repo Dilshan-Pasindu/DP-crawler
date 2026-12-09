@@ -34,7 +34,7 @@ import { fingerprintState } from "./discovery.js";
 import { ExplorationQueue } from "./exploration-queue.js";
 import { flattenNodes } from "./identity.js";
 import { classifyOutcome, mergeAttemptOutcomes } from "./outcome.js";
-import { redactCrawlReport, redactErrorRecord } from "./redact.js";
+import { redactCrawlReport, redactErrorRecord, redactText } from "./redact.js";
 import { executeWithRetry, safeRestoreState } from "./replay.js";
 import { evaluateSafety, evaluateSafetyCoverage } from "./safety.js";
 import { EvidenceStore, type EvidenceStoreConfig } from "../evidence/store.js";
@@ -72,6 +72,7 @@ export interface DashboardCrawlEvent {
     | "interaction.started"
     | "interaction.completed"
     | "screenshot.captured"
+    | "network.failure"
     | "finding.detected"
     | "analysis.completed"
     | "input.requested"
@@ -81,7 +82,7 @@ export interface DashboardCrawlEvent {
     | "graph.updated"
     | "browser.frame";
   readonly level?: "debug" | "info" | "warn" | "error";
-  readonly category?: "lifecycle" | "navigation" | "interaction" | "screenshot" | "finding" | "analysis" | "input";
+  readonly category?: "lifecycle" | "navigation" | "interaction" | "screenshot" | "finding" | "analysis" | "input" | "network";
   readonly message: string;
   readonly payload: Record<string, unknown>;
 }
@@ -274,12 +275,12 @@ function findMatchingFieldNode(
 ): UniversalNode | undefined {
   const lowerField = fieldName.toLowerCase().trim();
   const sameFormNodes = nodes.filter(
-    (n) =>
+    (n) => parentNode.role === "form" ? n.ownedByFormKey === parentNode.key :
       n.ownedByFormKey === parentNode.key ||
       n.context === parentNode.context ||
       n.context.split("#")[0] === parentNode.context.split("#")[0],
   );
-  const pool = sameFormNodes.length > 0 ? sameFormNodes : nodes;
+  const pool = parentNode.role === "form" || sameFormNodes.length > 0 ? sameFormNodes : nodes;
   const inputPool = pool.filter(
     (n) =>
       n.supportedActions.includes("setValue") ||
@@ -1193,6 +1194,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
             const fieldMeta = generatedFields.find((f) => f.name === fieldName);
             const fieldNode = findMatchingFieldNode(flatCurrent, fieldName, fieldMeta, item.node);
             if (!fieldNode) {
+              allFieldsApplied = false;
               continue;
             }
             matchedFieldCount += 1;
@@ -1265,7 +1267,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
               ? "Submit button not found for gated form"
               : "Gated form fields and submit button not found on current page";
             gatedObservation = emptyObservation(gatedReason);
-          } else if (submitNode) {
+          } else if (submitNode && allFieldsApplied) {
             const submitSafety = evaluateSafety({
               target: options.target,
               node: submitNode,
@@ -1295,6 +1297,16 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
               gatedOutcome = classifiedGated.outcome;
               gatedReason = classifiedGated.reason;
               gatedEvidenceRef = submitRes.execution.evidenceRef;
+              const blockedRequest = gatedObservation.signals.find(signal => signal.kind === "network-blocked");
+              if (blockedRequest) {
+                gatedOutcome = "BLOCKED";
+                gatedReason = blockedRequest.detail;
+                emitEvent({
+                  type: "network.failure", level: "warn", category: "network",
+                  message: redactText(blockedRequest.detail),
+                  payload: { actionId, elementKey: item.node.key, blockedBySafetyGuard: true },
+                });
+              }
               testedOrFailedKeys.add(submitNode.key);
             }
           }

@@ -19,6 +19,8 @@ import { CDPBrowser } from "./browser.js";
 import { CDPSession } from "./connection.js";
 import { CDPPage } from "./page.js";
 import { CDPTracing } from "./tracing.js";
+import { readFile } from "node:fs/promises";
+import { z } from "zod";
 
 interface RouteHandler {
   url: string | RegExp | ((url: string) => boolean);
@@ -78,6 +80,25 @@ export class CDPBrowserContext implements BrowserContext {
     const page = new CDPPage(this, this.session, options);
     await page.initialize();
     this._pages.add(page);
+
+    // Replay only on the recorded origin, before application scripts execute.
+    if (this.options.storageState) {
+      const raw = typeof this.options.storageState === "string"
+        ? JSON.parse(await readFile(this.options.storageState, "utf8")) : this.options.storageState;
+      const state = z.object({
+        cookies: z.array(z.object({
+          name: z.string(), value: z.string(), domain: z.string(), path: z.string(),
+          expires: z.number().default(-1), httpOnly: z.boolean().default(false),
+          secure: z.boolean().default(false), sameSite: z.enum(["Strict", "Lax", "None"]).default("Lax"),
+        })).default([]),
+        origins: z.array(z.object({ origin: z.string().url(), localStorage: z.array(z.object({ name: z.string(), value: z.string() })) })).default([]),
+      }).parse(raw);
+      await page.addCookies(state.cookies);
+      await page.addInitScript(`(origins) => {
+        const saved = origins.find(item => item.origin === location.origin);
+        if (saved) for (const entry of saved.localStorage) localStorage.setItem(entry.name, entry.value);
+      }`, state.origins);
+    }
 
     // Apply init scripts
     for (const { script, arg } of this.initScripts) {

@@ -56,6 +56,8 @@ const LimitsSchema = z
 
 const SafetySchema = z
   .object({
+    allowFormSubmission: z.boolean().optional(),
+    allowExternalNavigation: z.boolean().optional(),
     confirmRemote: z.boolean().default(false),
     testDataConfirmed: z.boolean().default(false),
     verificationLevel: z.enum(["HIGH", "MEDIUM", "LOW", "NONE"]).default("NONE"),
@@ -65,7 +67,7 @@ const SafetySchema = z
     profileDenyTerms: z.array(z.string()).default([]),
     exceptions: z.array(ExceptionRuleSchema).default([]),
     allowHttpMutations: z
-      .array(z.object({ method: z.string().min(1), endpoint: z.string().min(1), reason: z.string().min(1) }))
+      .array(z.object({ method: z.string().min(1), endpoint: z.string().min(1), reason: z.string().min(1), match: z.enum(["exact", "contains"]).optional() }))
       .default([]),
     denyEndpoints: z
       .array(z.object({ endpoint: z.string().min(1), reason: z.string().min(1) }))
@@ -373,6 +375,8 @@ export function profileToTargetDescriptor(profileName: string, profile: ProfileC
         }
       : {}),
     safety: {
+      allowFormSubmission: profile.safety.allowFormSubmission,
+      allowExternalNavigation: profile.safety.allowExternalNavigation,
       confirmRemote: profile.safety.confirmRemote,
       testDataConfirmed: profile.safety.testDataConfirmed,
       verificationLevel: profile.safety.verificationLevel,

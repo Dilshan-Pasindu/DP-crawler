@@ -504,8 +504,14 @@ export class CDPSession {
 
   async detach(): Promise<void> {
     if (this.sessionId && this.targetId) {
-      await this.connection.send("Target.detachFromTarget", { targetId: this.targetId, sessionId: this.sessionId });
-      this.sessionId = null;
+      try {
+        await this.connection.send("Target.detachFromTarget", { targetId: this.targetId, sessionId: this.sessionId });
+      } catch (err) {
+        // Page.close can detach the target before this explicit cleanup arrives.
+        if (!(err instanceof Error) || !err.message.includes("No session with given id")) throw err;
+      } finally {
+        this.sessionId = null;
+      }
     }
   }
 

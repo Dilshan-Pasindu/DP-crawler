@@ -43,6 +43,7 @@ export interface SafetyExceptionRule {
 export interface NetworkSafetyConfig {
   readonly allowHttpMutations: readonly {
     readonly method: string;
+    readonly match?: "exact" | "contains";
     readonly endpoint: string;
     readonly reason: string;
   }[];
@@ -60,6 +61,8 @@ export interface NetworkSafetyConfig {
  * Layered safety configuration passed to the brain's safety evaluator.
  */
 export interface TargetSafetyConfig {
+  readonly allowFormSubmission?: boolean;
+  readonly allowExternalNavigation?: boolean;
   readonly confirmRemote: boolean;
   readonly testDataConfirmed: boolean;
   readonly verificationLevel: TestEnvVerificationLevel;

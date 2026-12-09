@@ -1,4 +1,6 @@
 import path from "node:path";
+import { createInterface } from "node:readline/promises";
+import { stdin, stdout } from "node:process";
 import { CDPBrowser } from "../adapters/web/cdp/browser.js";
 import { captureInteractiveWebAuth } from "../adapters/web/auth.js";
 import { getProfile, loadConfigFile, profileToTargetDescriptor } from "../config.js";
@@ -34,7 +36,21 @@ export async function runAuthCommand(params: {
             await page.waitForTimeout(params.interactiveWaitMs);
             return;
           }
-          await page.waitForEvent("close", { timeout: 300_000 }).catch(() => {});
+          if (target.auth?.expectedAuthenticatedSelector) {
+            await page.waitForSelector(target.auth.expectedAuthenticatedSelector, { state: "visible", timeout: 300_000 });
+            return;
+          }
+          if (!stdin.isTTY) {
+            throw new Error("Interactive auth requires a terminal or an expectedAuthenticatedSelector.");
+          }
+          const terminal = createInterface({ input: stdin, output: stdout });
+          try {
+            await terminal.question("Complete login, keep the browser open, then press Enter to save authentication: ", {
+              signal: AbortSignal.timeout(300_000),
+            });
+          } finally {
+            terminal.close();
+          }
         },
       });
     } finally {

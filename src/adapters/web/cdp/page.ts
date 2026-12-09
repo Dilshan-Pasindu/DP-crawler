@@ -1224,7 +1224,7 @@ export class CDPPage implements Page {
   }
 
   async getCookies(urls?: string | string[]): Promise<Cookie[]> {
-    const result = await this.session.send("Network.getCookies", { urls });
+    const result = await this.session.send("Network.getCookies", { ...(urls ? { urls: typeof urls === "string" ? [urls] : urls } : {}) });
     return (result.result?.cookies as Cookie[]) || [];
   }
 
@@ -1273,12 +1273,16 @@ export class CDPPage implements Page {
 
   async storageState(options?: { path?: string }): Promise<object> {
     const cookies = await this.getCookies();
-    const origins = await this.session.send("Storage.getStorageKeys");
-    const localStorage = (origins.result?.keys as any[])?.map((key: any) => ({
-      origin: key.origin,
-      localStorage: key.localStorage,
-    })) || [];
-    return { cookies, origins: localStorage };
+    const originState = await this.evaluate<{ origin: string; localStorage: { name: string; value: string }[] } | null>(`() => {
+      if (!/^https?:$/.test(location.protocol)) return null;
+      return { origin: location.origin, localStorage: Object.keys(localStorage).map(name => ({ name, value: localStorage.getItem(name) })) };
+    }`);
+    const state = { cookies, origins: originState ? [originState] : [] };
+    if (options?.path) {
+      const { writeSecretAuthFile } = await import("../auth.js");
+      writeSecretAuthFile(options.path, JSON.stringify(state, null, 2));
+    }
+    return state;
   }
 }
 

@@ -8,6 +8,7 @@ import type {
   SessionDiagnostics,
   StateSnapshot,
   UniversalNode,
+  UIAction,
 } from "../model/index.js";
 
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
@@ -50,9 +51,30 @@ export function redactErrorRecord(record: ErrorRecord): ErrorRecord {
   };
 }
 
+/** Remove submitted values regardless of whether they resemble a known token format. */
+export function redactAction(action: UIAction): UIAction {
+  if (action.type === "setValue" || action.type === "select") return { ...action, value: "[REDACTED]" };
+  if (action.type === "fillForm") return { ...action, fieldValues: Object.fromEntries(Object.keys(action.fieldValues).map(key => [key, "[REDACTED]"])) };
+  return action;
+}
+
+/** Redact structured protocol/evidence payloads without corrupting JSON syntax. */
+export function redactEvidenceValue(value: unknown): unknown {
+  if (typeof value === "string") return redactText(value);
+  if (Array.isArray(value)) return value.map(redactEvidenceValue);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
+      /^(password|passwd|pwd|secret|token|accessToken|refreshToken|api[-_]?key|authorization|cookie|set-cookie|postData|requestBody|responseBody)$/i.test(key)
+        ? "[REDACTED]" : redactEvidenceValue(item),
+    ]));
+  }
+  return value;
+}
+
 function redactOutcomeRecord(record: ElementOutcomeRecord): ElementOutcomeRecord {
   return {
     ...record,
+    ...(record.action ? { action: redactAction(record.action) } : {}),
     name: redactText(record.name),
     context: redactText(record.context),
     ...(record.reason !== undefined ? { reason: redactText(record.reason) } : {}),
