@@ -1,0 +1,84 @@
+{
+  "profiles": {
+    "localhost-dev": {
+      "target": {
+        "platform": "web",
+        "adapter": "cdp",
+        "entryPoint": "http://localhost:5173/",
+        "allowedOrigins": ["http://localhost:5173"],
+        "cdpEndpoint": "http://localhost:9222"
+      },
+      "limits": {
+        "maxDepth": 2,
+        "maxInteractions": 200,
+        "maxRunMinutes": 10,
+        "maxElementRetries": 1,
+        "maxRediscoveryPerState": 2
+      },
+      "safety": {
+        "confirmRemote": false,
+        "testDataConfirmed": false,
+        "verificationLevel": "NONE",
+        "allowMutationsOnVerifiedEnv": false,
+        "globalDenyTerms": [],
+        "targetDenyTerms": [],
+        "profileDenyTerms": [],
+        "exceptions": [],
+        "allowHttpMutations": [],
+        "denyEndpoints": [],
+        "allowWebSocketConnections": []
+      },
+      "auth": {
+        "mode": "none"
+      },
+      "evidence": {
+        "trace": "off",
+        "screenshots": {
+          "enabled": true,
+          "initial": true,
+          "beforeAction": true,
+          "afterAction": true,
+          "onError": true,
+          "fullPage": false,
+          "elementRegion": true,
+          "redactSensitiveRegions": true,
+          "quality": 85,
+          "format": "png"
+        },
+        "screenshotMasks": [],
+        "outputDir": "reports",
+        "diagnostics": {
+          "console": true,
+          "exceptions": true,
+          "network": true,
+          "navigation": true,
+          "websocketMetadata": true,
+          "captureRequestBodies": false,
+          "captureResponseBodies": false,
+          "maxBodyBytes": 1048576
+        },
+        "analysis": {
+          "level1": {
+            "enabled": true,
+            "minConfidence": "low",
+            "enabledRules": [],
+            "disabledRules": []
+          },
+          "level2": {
+            "enabled": false,
+            "provider": "openai-compatible",
+            "model": "gpt-4o",
+            "sendScreenshots": false,
+            "sendDomSnapshots": false,
+            "sendNetworkBodies": false,
+            "maxEvidenceBytes": 200000,
+            "timeoutSeconds": 60
+          }
+        }
+      },
+      "confirmation": "off",
+      "ignoredElements": [],
+      "ignoredErrors": []
+    }
+  }
+}

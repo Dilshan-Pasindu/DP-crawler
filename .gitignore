@@ -1,10 +1,15 @@
 # Dependencies & package manager
 node_modules/
+dashboard/node_modules/
 .pnpm-store/
 
 # TypeScript & Node build outputs
 dist/
+dashboard/dist/
 *.tsbuildinfo
+
+# Dashboard local runtime data
+/.dpcrawl-dashboard/
 
 # Test & coverage outputs
 coverage/
