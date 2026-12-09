@@ -108,6 +108,7 @@ export class MockAdapter implements PlatformAdapter {
         networkObservation: true,
         processMonitoring: false,
         stateRestore: true,
+        fillForm: false,
         ...params.capabilities,
       },
     };
