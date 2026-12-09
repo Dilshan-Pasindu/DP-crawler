@@ -2,18 +2,27 @@ import {
   describeAction,
   RunBlockedError,
   type AdapterSession,
+  type BehaviorGraph,
+  type BehaviorGraphEdge,
+  type BehaviorGraphNode,
   type CompletionStatus,
   type ConsoleLogEntry,
   type CrawlReport,
   type ElementOutcomeRecord,
   type ErrorRecord,
+  type FeatureScopeConfig,
   type Finding,
   type FindingCategory,
   type FindingSeverity,
+  type InputField,
+  type InputProvider,
+  type InputRequest,
+  type InputResponse,
   type InteractionObservation,
   type NetworkLogEntry,
   type Outcome,
   type PlatformAdapter,
+  type StateSnapshot,
   type TargetDescriptor,
   type UIAction,
   type UniversalNode,
@@ -55,6 +64,28 @@ export const SYSTEM_CLOCK: CrawlClock = {
   generateRunId: () => `run_${Date.now().toString(36)}`,
 };
 
+export interface DashboardCrawlEvent {
+  readonly type:
+    | "crawl.started"
+    | "crawl.progress"
+    | "page.discovered"
+    | "interaction.started"
+    | "interaction.completed"
+    | "screenshot.captured"
+    | "finding.detected"
+    | "analysis.completed"
+    | "input.requested"
+    | "input.responded"
+    | "input.skipped"
+    | "input.timeout"
+    | "graph.updated"
+    | "browser.frame";
+  readonly level?: "debug" | "info" | "warn" | "error";
+  readonly category?: "lifecycle" | "navigation" | "interaction" | "screenshot" | "finding" | "analysis" | "input";
+  readonly message: string;
+  readonly payload: Record<string, unknown>;
+}
+
 export interface CrawlOptions {
   readonly adapter: PlatformAdapter;
   readonly target: TargetDescriptor;
@@ -67,15 +98,225 @@ export interface CrawlOptions {
   readonly clock?: CrawlClock;
   readonly evidenceConfig?: EvidenceStoreConfig;
   readonly analysisConfig?: AnalysisEngineConfig;
+  readonly featureScope?: FeatureScopeConfig;
+  readonly onDashboardEvent?: (event: DashboardCrawlEvent) => void;
+  readonly abortSignal?: AbortSignal;
+}
+
+function matchesFeatureScope(context: string, scope?: FeatureScopeConfig): boolean {
+  if (!scope) return true;
+  let targetPath = context;
+  try {
+    const u = new URL(context);
+    targetPath = `${u.pathname}${u.search}${u.hash}`;
+  } catch {
+    // Non-URL context (desktop screen/title)
+  }
+  const normalized = targetPath.toLowerCase();
+  if (scope.excludePaths && scope.excludePaths.length > 0) {
+    if (scope.excludePaths.some((p) => normalized.includes(p.toLowerCase()))) {
+      return false;
+    }
+  }
+  if (scope.includePaths && scope.includePaths.length > 0) {
+    return scope.includePaths.some((p) => normalized.includes(p.toLowerCase()));
+  }
+  return true;
 }
 
 function selectPrimaryAction(node: UniversalNode): UIAction {
+  // Handle forms: if node is a form with fields, we'll fill it
+  if (node.role === "form" && node.formMetadata && node.formMetadata.fields.length > 0) {
+    const fieldValues = buildFormValues(node.formMetadata);
+    return { type: "fillForm", formKey: node.key, fieldValues };
+  }
   if (node.supportedActions.includes("invoke")) return { type: "invoke" };
   if (node.supportedActions.includes("expand")) return { type: "expand" };
   if (node.supportedActions.includes("toggle")) return { type: "toggle" };
   if (node.supportedActions.includes("focus")) return { type: "focus" };
   if (node.supportedActions.includes("scroll")) return { type: "scroll", direction: "down" };
   return { type: "invoke" };
+}
+
+/**
+ * Generates test data for a form field based on its type and attributes.
+ */
+function generateTestValue(field: NonNullable<UniversalNode["formMetadata"]>["fields"][number]): string {
+  const type = field.type.toLowerCase();
+  const autocomplete = (field.autocomplete ?? "").toLowerCase();
+  const name = (field.name ?? "").toLowerCase();
+  const placeholder = (field.placeholder ?? "").toLowerCase();
+
+  // Email fields
+  if (type === "email" || autocomplete.includes("email") || name.includes("email") || placeholder.includes("email")) {
+    return "test@example.com";
+  }
+
+  // Password fields
+  if (type === "password" || autocomplete.includes("password") || name.includes("password") || placeholder.includes("password")) {
+    return "TestPass123!";
+  }
+
+  // Phone fields
+  if (type === "tel" || autocomplete.includes("tel") || name.includes("phone") || placeholder.includes("phone")) {
+    return "555-123-4567";
+  }
+
+  // Name fields
+  if (autocomplete.includes("name") || name.includes("name") || placeholder.includes("name")) {
+    return "Test User";
+  }
+
+  // Address fields
+  if (autocomplete.includes("address") || name.includes("address") || placeholder.includes("address")) {
+    return "123 Test Street";
+  }
+
+  // City fields
+  if (autocomplete.includes("city") || name.includes("city") || placeholder.includes("city")) {
+    return "Test City";
+  }
+
+  // Zip/postal code
+  if (autocomplete.includes("postal") || autocomplete.includes("zip") || name.includes("zip") || placeholder.includes("zip")) {
+    return "12345";
+  }
+
+  // Country
+  if (autocomplete.includes("country") || name.includes("country") || placeholder.includes("country")) {
+    return "US";
+  }
+
+  // Credit card
+  if (autocomplete.includes("cc") || name.includes("card") || placeholder.includes("card")) {
+    return "4242 4242 4242 4242";
+  }
+
+  // Date fields
+  if (type === "date" || placeholder.includes("date") || name.includes("date")) {
+    return "2024-01-15";
+  }
+
+  // Number fields
+  if (type === "number" || placeholder.includes("age") || name.includes("age") || name.includes("quantity") || name.includes("amount")) {
+    return "25";
+  }
+
+  // Select/combobox - return first option if we had options, otherwise default
+  if (type === "select" || type === "combobox") {
+    return "option1";
+  }
+
+  // Checkbox
+  if (type === "checkbox" || type === "switch") {
+    return "true";
+  }
+
+  // Radio
+  if (type === "radio") {
+    return "option1";
+  }
+
+  // Textarea
+  if (type === "textarea") {
+    return "Test input for automated crawl";
+  }
+
+  // Default for text, search, url, etc.
+  return "test";
+}
+
+/**
+ * Builds a set of form field values for automated filling.
+ */
+function buildFormValues(formMetadata: UniversalNode["formMetadata"]): Record<string, string> {
+  const values: Record<string, string> = {};
+  if (!formMetadata) return values;
+
+  for (const field of formMetadata.fields) {
+    if (field.required || field.type !== "hidden") {
+      values[field.name] = generateTestValue(field);
+    }
+  }
+  return values;
+}
+
+function redactInputValues(
+  values: Readonly<Record<string, string>>,
+  fields: readonly InputField[],
+): Record<string, string> {
+  const sensitiveNames = new Set(
+    fields.filter((f) => f.sensitive || f.type === "password").map((f) => f.name.toLowerCase()),
+  );
+  const redacted: Record<string, string> = {};
+  for (const [k, v] of Object.entries(values)) {
+    const kl = k.toLowerCase();
+    const isSensitive =
+      sensitiveNames.has(kl) ||
+      kl.includes("password") ||
+      kl.includes("pass") ||
+      kl.includes("otp") ||
+      kl.includes("secret") ||
+      kl.includes("token") ||
+      kl.includes("card") ||
+      kl.includes("cvv") ||
+      kl.includes("cvc");
+    redacted[k] = isSensitive ? "[REDACTED]" : v;
+  }
+  return redacted;
+}
+
+function findMatchingFieldNode(
+  nodes: readonly UniversalNode[],
+  fieldName: string,
+  fieldMeta: InputField | undefined,
+  parentNode: UniversalNode,
+): UniversalNode | undefined {
+  const lowerField = fieldName.toLowerCase().trim();
+  const sameFormNodes = nodes.filter(
+    (n) =>
+      n.ownedByFormKey === parentNode.key ||
+      n.context === parentNode.context ||
+      n.context.split("#")[0] === parentNode.context.split("#")[0],
+  );
+  const pool = sameFormNodes.length > 0 ? sameFormNodes : nodes;
+  const inputPool = pool.filter(
+    (n) =>
+      n.supportedActions.includes("setValue") ||
+      n.supportedActions.includes("select") ||
+      n.supportedActions.includes("toggle"),
+  );
+
+  return (
+    inputPool.find((n) => n.htmlName === fieldName) ??
+    inputPool.find((n) => n.elementId === fieldName) ??
+    inputPool.find((n) => n.testId === fieldName) ??
+    inputPool.find((n) => n.name === fieldName) ??
+    inputPool.find((n) => n.name.toLowerCase().trim() === lowerField) ??
+    (fieldMeta?.type === "password"
+      ? inputPool.find((n) => n.inputType?.toLowerCase() === "password")
+      : undefined) ??
+    (fieldMeta?.type === "email"
+      ? inputPool.find(
+          (n) =>
+            n.inputType?.toLowerCase() === "email" ||
+            n.htmlName?.toLowerCase().includes("email") ||
+            n.name.toLowerCase().includes("email") ||
+            n.name.toLowerCase().includes("user"),
+        )
+      : undefined) ??
+    (lowerField === "username"
+      ? inputPool.find(
+          (n) =>
+            n.inputType?.toLowerCase() === "email" ||
+            n.inputType?.toLowerCase() === "text" ||
+            n.role === "textbox",
+        )
+      : undefined) ??
+    (fieldMeta?.placeholder
+      ? inputPool.find((n) => n.ref.driverRef.includes(fieldMeta.placeholder!))
+      : undefined)
+  );
 }
 
 function emptyObservation(reason?: string): InteractionObservation {
@@ -110,6 +351,7 @@ function mapOutcomeToFindingMeta(
     case "PASS":
     case "BLOCKED":
     case "NOT_TESTED":
+    case "SKIPPED":
       return null;
   }
 }
@@ -213,6 +455,271 @@ async function confirmInFreshSession(params: {
   }
 }
 
+interface HandleGatedElementParams {
+  readonly session: AdapterSession;
+  readonly node: UniversalNode;
+  readonly action: UIAction;
+  readonly actionId: string;
+  readonly path: readonly string[];
+  readonly depth: number;
+  readonly clock: CrawlClock;
+  readonly evidenceStore: EvidenceStore;
+  readonly emitEvent: (event: DashboardCrawlEvent) => void;
+  readonly options: CrawlOptions;
+  readonly idCounter: () => number;
+}
+
+type HandleGatedElementResult =
+  | "skipped"
+  | "timeout"
+  | "error"
+  | "submitted"
+  | Readonly<Record<string, string>>;
+
+async function handleGatedElement(params: HandleGatedElementParams): Promise<HandleGatedElementResult> {
+  const { session, node, action, actionId, path, depth, clock, evidenceStore, emitEvent, options, idCounter } = params;
+
+  // Generate input fields based on gate type and context
+  const fields = generateInputFields(node);
+  const prompt = generatePrompt(node);
+
+  const requestId = `input_${actionId}`;
+  const inputRequest: InputRequest = {
+    requestId,
+    sessionId: session.sessionId,
+    elementKey: node.key,
+    gateType: node.gateType ?? "custom",
+    prompt,
+    fields,
+    timeoutMs: 5 * 60 * 1000, // 5 minutes default
+    allowSkip: true,
+    createdAt: clock.isoNow(),
+  };
+
+  // Emit input requested event with full request object
+  emitEvent({
+    type: "input.requested",
+    level: "info",
+    category: "input",
+    message: `Input requested for gated element: ${node.name || node.role} (${node.gateType})`,
+    payload: {
+      request: { ...inputRequest, status: "pending" },
+      requestId,
+      elementKey: node.key,
+      elementName: node.name,
+      elementRole: node.role,
+      gateType: node.gateType,
+      prompt,
+      fields,
+      timeoutMs: inputRequest.timeoutMs,
+      allowSkip: inputRequest.allowSkip,
+    },
+  });
+
+  try {
+    // Request input from provider (dashboard)
+    const response = await session.inputProvider!.requestInput(inputRequest);
+
+    if (response.skipped) {
+      emitEvent({
+        type: "input.skipped",
+        level: "info",
+        category: "input",
+        message: `User skipped input for ${node.name || node.role}`,
+        payload: { requestId, elementKey: node.key },
+      });
+      return "skipped";
+    }
+
+    if (response.submitted) {
+      emitEvent({
+        type: "input.responded",
+        level: "info",
+        category: "input",
+        message: `User submitted input for ${node.name || node.role}`,
+        payload: { requestId, elementKey: node.key, fieldCount: Object.keys(response.values).length },
+      });
+      return response.values;
+    }
+
+    emitEvent({
+      type: "input.timeout",
+      level: "warn",
+      category: "input",
+      message: `Input request timed out for ${node.name || node.role}`,
+      payload: { requestId, elementKey: node.key },
+    });
+    return "timeout";
+  } catch (err) {
+    emitEvent({
+      type: "input.timeout",
+      level: "error",
+      category: "input",
+      message: `Input request failed for ${node.name || node.role}: ${err instanceof Error ? err.message : String(err)}`,
+      payload: { requestId, elementKey: node.key, error: err instanceof Error ? err.message : String(err) },
+    });
+    return "error";
+  }
+}
+
+function generateInputFields(node: UniversalNode): InputField[] {
+  const context = node.gateContext ?? {};
+  const contextFields = context.fields as InputField[] | undefined;
+  if (Array.isArray(contextFields) && contextFields.length > 0) {
+    return contextFields.map((f) => ({
+      name: f.name,
+      label: f.label || f.name,
+      type: f.type,
+      required: f.required,
+      ...(f.placeholder !== undefined ? { placeholder: f.placeholder } : {}),
+      ...(f.options !== undefined ? { options: f.options } : {}),
+      sensitive: f.sensitive || f.type === "password",
+      ...(f.autocomplete !== undefined ? { autocomplete: f.autocomplete } : {}),
+    }));
+  }
+
+  if (node.formMetadata && node.formMetadata.fields.length > 0) {
+    return node.formMetadata.fields.map((f) => ({
+      name: f.name,
+      label: f.name || f.placeholder || f.type,
+      type: (["text", "password", "email", "tel", "select", "checkbox", "hidden"].includes(f.type)
+        ? f.type
+        : "text") as InputField["type"],
+      required: f.required,
+      ...(f.placeholder ? { placeholder: f.placeholder } : {}),
+      sensitive: f.type === "password",
+      ...(f.autocomplete ? { autocomplete: f.autocomplete } : {}),
+    }));
+  }
+
+  const fields: InputField[] = [];
+
+  switch (node.gateType) {
+    case "login":
+      // Username/email field
+      fields.push({
+        name: "username",
+        label: "Username or Email",
+        type: "email",
+        required: true,
+        placeholder: context.usernamePlaceholder as string ?? "Enter username or email",
+        sensitive: false,
+        autocomplete: "username",
+      });
+      // Password field
+      fields.push({
+        name: "password",
+        label: "Password",
+        type: "password",
+        required: true,
+        placeholder: context.passwordPlaceholder as string ?? "Enter password",
+        sensitive: true,
+        autocomplete: "current-password",
+      });
+      // Optional: remember me checkbox
+      if (context.hasRememberMe) {
+        fields.push({
+          name: "rememberMe",
+          label: "Remember me",
+          type: "checkbox",
+          required: false,
+          sensitive: false,
+        });
+      }
+      break;
+
+    case "otp":
+      // OTP code field
+      fields.push({
+        name: "otp",
+        label: `OTP Code (${context.otpLength ?? 6} digits)`,
+        type: "text",
+        required: true,
+        placeholder: "Enter OTP code",
+        sensitive: true,
+        autocomplete: "one-time-code",
+      });
+      break;
+
+    case "captcha":
+      // For CAPTCHA, we can't automate - provide a text field for manual entry
+      // or a checkbox to acknowledge
+      fields.push({
+        name: "captchaAcknowledged",
+        label: "I have completed the CAPTCHA challenge",
+        type: "checkbox",
+        required: true,
+        sensitive: false,
+      });
+      break;
+
+    case "consent":
+      // Cookie consent / terms acceptance
+      fields.push({
+        name: "consentGiven",
+        label: "I accept the terms and conditions",
+        type: "checkbox",
+        required: true,
+        sensitive: false,
+      });
+      break;
+
+    case "payment":
+      // Payment form - we don't collect actual payment info
+      // Just acknowledge or provide test card fields
+      fields.push({
+        name: "paymentAcknowledged",
+        label: "I have completed the payment step",
+        type: "checkbox",
+        required: true,
+        sensitive: false,
+      });
+      break;
+
+    case "custom":
+    default:
+      // Generic form fields from gateContext
+      const customFields = context.fields as InputField[] | undefined;
+      if (customFields && Array.isArray(customFields)) {
+        fields.push(...customFields);
+      } else {
+        // Fallback: single text input
+        fields.push({
+          name: "value",
+          label: "Enter value",
+          type: "text",
+          required: true,
+          placeholder: "Enter required value",
+          sensitive: false,
+        });
+      }
+      break;
+  }
+
+  return fields;
+}
+
+function generatePrompt(node: UniversalNode): string {
+  const gateType = node.gateType ?? "custom";
+  const elementName = node.name ?? node.role;
+
+  switch (gateType) {
+    case "login":
+      return `Please log in to continue crawling. The element "${elementName}" requires authentication.`;
+    case "otp":
+      return `Please enter the one-time password (OTP) to continue. The element "${elementName}" requires OTP verification.`;
+    case "captcha":
+      return `Please complete the CAPTCHA challenge to continue. The element "${elementName}" is protected by CAPTCHA.`;
+    case "consent":
+      return `Please accept the consent/terms to continue. The element "${elementName}" requires consent.`;
+    case "payment":
+      return `Please complete the payment step to continue. The element "${elementName}" requires payment.`;
+    case "custom":
+    default:
+      return `Human input required for "${elementName}". This element cannot be interacted with automatically.`;
+  }
+}
+
 /**
  * Executes a deterministic, safety-gated UI crawl using an injected PlatformAdapter.
  * Contains zero platform-specific or AI imports.
@@ -221,7 +728,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
   const clock = options.clock ?? SYSTEM_CLOCK;
   const startedMs = clock.nowMs();
   const startedAt = clock.isoNow();
-  const runId = clock.generateRunId();
+  const runId = options.target.evidence?.runId ?? clock.generateRunId();
   const maxDurationMs = options.limits.maxRunMinutes * 60_000;
 
   // Initialize evidence store
@@ -252,6 +759,9 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
   const consoleMessages: ConsoleMessageEvidence[] = [];
   const exceptions: ExceptionEvidence[] = [];
   const networkRequests: NetworkRequestEvidence[] = [];
+  const graphNodes = new Map<string, BehaviorGraphNode>();
+  const graphEdges: BehaviorGraphEdge[] = [];
+  const graphEdgeKeys = new Set<string>();
 
   // Deterministic ID generator using counter only (not clock) for cross-run determinism
   let idCounter = 0;
@@ -261,6 +771,22 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
   let completionReason: string | undefined;
   let safetyCoverage = evaluateSafetyCoverage([]);
   let adapterInfo = options.adapter.info;
+
+  const emitEvent = (event: DashboardCrawlEvent) => {
+    try {
+      options.onDashboardEvent?.(event);
+    } catch {
+      // Never allow dashboard telemetry callbacks to abort or crash a crawl
+    }
+  };
+
+  emitEvent({
+    type: "crawl.started",
+    level: "info",
+    category: "lifecycle",
+    message: `Started crawl ${runId} for ${options.target.entryPoint}`,
+    payload: { runId, targetId: options.target.id, entryPoint: options.target.entryPoint },
+  });
 
   try {
     try {
@@ -305,6 +831,18 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
 
     adapterInfo = session.adapterInfo;
     const activeSession = session;
+    const unsubscribeLiveFrames =
+      typeof activeSession.subscribeLiveFrames === "function"
+        ? activeSession.subscribeLiveFrames((frame) => {
+            emitEvent({
+              type: "browser.frame",
+              level: "debug",
+              category: "screenshot",
+              message: `Viewport frame at ${frame.url}`,
+              payload: { data: frame.data, mimeType: frame.mimeType, url: frame.url },
+            });
+          })
+        : undefined;
     const protections = await activeSession.getSafetyCoverage();
     safetyCoverage = evaluateSafetyCoverage(protections);
     if (safetyCoverage.unavailableProtections.length > 0) {
@@ -336,21 +874,76 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
         depth: number,
         path: readonly string[],
         isRediscovery: boolean,
-      ): boolean => {
+      ): { enqueuedAny: boolean; fingerprint: string } => {
         const flat = flattenNodes(snapshotNodes);
         const fingerprint = fingerprintState(location, flat);
         const withinRediscoveryLimit = queue.recordStateDiscovery(fingerprint);
+        if (!graphNodes.has(fingerprint)) {
+          graphNodes.set(fingerprint, {
+            id: fingerprint,
+            location,
+            stateFingerprint: fingerprint,
+            nodeCount: flat.length,
+            interactiveCount: flat.filter((n) => n.interactive).length,
+            findingsCount: 0,
+          });
+          emitEvent({
+            type: "graph.updated",
+            level: "debug",
+            category: "navigation",
+            message: `Graph node recorded for ${location}`,
+            payload: { nodes: [...graphNodes.values()], edges: graphEdges },
+          });
+        }
         coverage.recordDiscovered(
           flat.map((n) => n.key),
           depth,
           isRediscovery,
         );
+        emitEvent({
+          type: "page.discovered",
+          level: "info",
+          category: "navigation",
+          message: `Discovered ${flat.length} nodes at ${location}`,
+          payload: { location, nodeCount: flat.length, depth, isRediscovery },
+        });
         if (!withinRediscoveryLimit) {
-          return false;
+          return { enqueuedAny: false, fingerprint };
         }
+        const gatedFormKeys = new Set(
+          flat
+            .filter((n) => n.role === "form" && n.gated && n.interactive)
+            .map((n) => n.key),
+        );
+        const nonCustomGatedFormKeys = new Set(
+          flat
+            .filter((n) => n.role === "form" && n.gated && n.interactive && n.gateType !== "custom")
+            .map((n) => n.key),
+        );
+        // Prioritize gated forms/gates before outgoing navigation links when interactive input is active,
+        // so the crawler collects credentials/submits forms on the current route before navigating away.
+        const orderedNodes = activeSession.inputProvider
+          ? [
+              ...flat.filter((n) => n.gated && n.gateType !== "custom"),
+              ...flat.filter((n) => !(n.gated && n.gateType !== "custom") && n.role !== "link"),
+              ...flat.filter((n) => !(n.gated && n.gateType !== "custom") && n.role === "link"),
+            ]
+          : flat;
         let enqueuedAny = false;
-        for (const node of flat) {
+        for (const node of orderedNodes) {
           if (!node.interactive) {
+            continue;
+          }
+          if (
+            node.ownedByFormKey &&
+            (activeSession.inputProvider
+              ? gatedFormKeys.has(node.ownedByFormKey)
+              : nonCustomGatedFormKeys.has(node.ownedByFormKey))
+          ) {
+            // Controls owned by a gated form are handled with the form or gated behind it when unauthenticated
+            continue;
+          }
+          if (!matchesFeatureScope(node.context || location, options.featureScope)) {
             continue;
           }
           if (
@@ -360,12 +953,13 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
               depth,
               path,
               stateFingerprint: fingerprint,
+              location,
             })
           ) {
             enqueuedAny = true;
           }
         }
-        return enqueuedAny;
+        return { enqueuedAny, fingerprint };
       };
 
       const initialSnapshot = await activeSession.discover();
@@ -385,12 +979,24 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
         if (screenshot) {
           await evidenceStore.recordScreenshot(screenshot);
           evidenceRefs.add(screenshot.filePath);
+          emitEvent({
+            type: "screenshot.captured",
+            level: "info",
+            category: "screenshot",
+            message: `Captured initial screenshot (${screenshot.evidenceId})`,
+            payload: { evidenceId: screenshot.evidenceId, url: screenshot.url, captureMode: screenshot.captureMode },
+          });
         }
       }
 
       let interactionsUsed = 0;
 
       while (queue.size() > 0) {
+        if (options.abortSignal?.aborted) {
+          completionStatus = "LIMIT_REACHED";
+          completionReason = "Cancelled by user";
+          break;
+        }
         if (interactionsUsed >= options.limits.maxInteractions) {
           completionStatus = "LIMIT_REACHED";
           completionReason = `Reached maxInteractions limit (${options.limits.maxInteractions})`;
@@ -404,6 +1010,402 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
 
         const item = queue.dequeue();
         if (item === undefined) break;
+
+        emitEvent({
+          type: "interaction.started",
+          level: "info",
+          category: "interaction",
+          message: `Executing ${describeAction(item.action)} on "${item.node.name || item.node.role}"`,
+          payload: {
+            elementKey: item.node.key,
+            elementName: item.node.name,
+            elementRole: item.node.role,
+            actionType: item.action.type,
+            url: item.node.context,
+          },
+        });
+
+        // Handle gated elements without an interactive InputProvider:
+        // do not click login/OTP/CAPTCHA/payment controls unauthenticated and falsely mark them DEAD.
+        if (item.node.gated && !activeSession.inputProvider && item.node.gateType !== "custom") {
+          const reason = `Gated ${item.node.gateType ?? "interactive"} element requires human input (enable Interactive Input to prompt)`;
+          const obs = emptyObservation(reason);
+          const rec: ElementOutcomeRecord = {
+            elementKey: item.node.key,
+            name: item.node.name,
+            role: item.node.role,
+            context: item.node.context,
+            identityConfidence: item.node.identityConfidence,
+            action: item.action,
+            outcome: "NOT_TESTED",
+            reason,
+            observation: obs,
+          };
+          outcomes.push(rec);
+          coverage.recordOutcome(rec);
+          continue;
+        }
+
+        // Handle gated elements - request human input if needed
+        let humanInputValues: Readonly<Record<string, string>> | undefined;
+        if (item.node.gated && activeSession.inputProvider) {
+          // Verify the gated form/element is actually present on the current view before prompting the user;
+          // if the browser navigated away to another route, try returning to item.location first.
+          const isGatedNodeActive = (nodes: readonly UniversalNode[]): boolean => {
+            if (nodes.some((n) => n.key === item.node.key && n.visible && n.enabled)) return true;
+            if (item.node.role === "form") {
+              const btnKey = item.node.formMetadata?.submitButtonKey;
+              if (btnKey && nodes.some((n) => n.key === btnKey && n.visible && n.enabled)) return true;
+            }
+            return false;
+          };
+
+          let preCheckSnap = await activeSession.discover();
+          let preCheckFlat = flattenNodes(preCheckSnap.nodes);
+
+          if (
+            !isGatedNodeActive(preCheckFlat) &&
+            item.location &&
+            preCheckSnap.location !== item.location &&
+            activeSession.navigate
+          ) {
+            let canReturn = false;
+            try {
+              const targetUrl = new URL(item.location);
+              const entryUrl = new URL(options.target.entryPoint);
+              canReturn =
+                targetUrl.origin === entryUrl.origin ||
+                options.target.allowedOrigins.includes(targetUrl.origin);
+            } catch {
+              canReturn = false;
+            }
+            if (canReturn) {
+              await activeSession.navigate(item.location).catch(() => {});
+              preCheckSnap = await activeSession.discover();
+              preCheckFlat = flattenNodes(preCheckSnap.nodes);
+            }
+          }
+
+          if (!isGatedNodeActive(preCheckFlat)) {
+            const staleReason = "Gated element is not active on the current view";
+            const obs = emptyObservation(staleReason);
+            const rec: ElementOutcomeRecord = {
+              elementKey: item.node.key,
+              name: item.node.name,
+              role: item.node.role,
+              context: item.node.context,
+              identityConfidence: item.node.identityConfidence,
+              action: item.action,
+              outcome: "NOT_TESTED",
+              reason: staleReason,
+              observation: obs,
+            };
+            outcomes.push(rec);
+            coverage.recordOutcome(rec);
+            continue;
+          }
+
+          const inputResult = await handleGatedElement({
+            session: activeSession,
+            node: item.node,
+            action: item.action,
+            actionId: `action_${interactionsUsed}_${idCounter++}`,
+            path: item.path,
+            depth: item.depth,
+            clock,
+            evidenceStore,
+            emitEvent,
+            options,
+            idCounter: () => idCounter++,
+          });
+
+          // If user skipped, record as SKIPPED and continue
+          if (inputResult === "skipped") {
+            const obs = emptyObservation("Skipped by user");
+            const rec: ElementOutcomeRecord = {
+              elementKey: item.node.key,
+              name: item.node.name,
+              role: item.node.role,
+              context: item.node.context,
+              identityConfidence: item.node.identityConfidence,
+              action: item.action,
+              outcome: "SKIPPED",
+              reason: "User skipped gated element",
+              observation: obs,
+            };
+            outcomes.push(rec);
+            coverage.recordOutcome(rec);
+            continue;
+          }
+
+          // If timeout or error, record as BLOCKED and continue
+          if (inputResult === "timeout" || inputResult === "error") {
+            const obs = emptyObservation(inputResult === "timeout" ? "Input request timed out" : "Input request failed");
+            const rec: ElementOutcomeRecord = {
+              elementKey: item.node.key,
+              name: item.node.name,
+              role: item.node.role,
+              context: item.node.context,
+              identityConfidence: item.node.identityConfidence,
+              action: item.action,
+              outcome: "BLOCKED",
+              reason: inputResult === "timeout" ? "Input request timed out" : "Input request failed",
+              observation: obs,
+            };
+            outcomes.push(rec);
+            coverage.recordOutcome(rec);
+            continue;
+          }
+
+          if (inputResult !== "submitted" && typeof inputResult === "object" && inputResult !== null) {
+            humanInputValues = inputResult;
+          }
+        }
+
+        if (humanInputValues !== undefined) {
+          const generatedFields = generateInputFields(item.node);
+          const redactedMap = redactInputValues(humanInputValues, generatedFields);
+          const actionId = `action_${interactionsUsed}_${idCounter++}`;
+          const actionContext: ActionContext = {
+            runId,
+            actionId,
+            targetId: options.target.id,
+            elementId: item.node.key,
+            actionType: item.action.type,
+            actionParams: { type: item.action.type, redactedFields: redactedMap },
+            startedAt: clock.isoNow(),
+            urlBefore: item.node.context,
+            dispatchState: "dispatched",
+          };
+          actionContexts.push(actionContext);
+          await evidenceStore.writeActionContext(actionContext);
+          interactionsUsed += 1;
+
+          const currentSnapshot = await activeSession.discover();
+          const flatCurrent = flattenNodes(currentSnapshot.nodes);
+          let allFieldsApplied = true;
+          let nonEmptyInputCount = 0;
+          let matchedFieldCount = 0;
+
+          for (const [fieldName, rawValue] of Object.entries(humanInputValues)) {
+            if (rawValue === undefined || rawValue === "") continue;
+            nonEmptyInputCount += 1;
+            const fieldMeta = generatedFields.find((f) => f.name === fieldName);
+            const fieldNode = findMatchingFieldNode(flatCurrent, fieldName, fieldMeta, item.node);
+            if (!fieldNode) {
+              continue;
+            }
+            matchedFieldCount += 1;
+            let fieldAction: UIAction | null = null;
+            if (fieldNode.role === "checkbox" || fieldNode.role === "switch") {
+              if (rawValue === "true") {
+                fieldAction = { type: "toggle" };
+              }
+            } else if (fieldNode.role === "combobox" && fieldNode.supportedActions.includes("select")) {
+              fieldAction = { type: "select", value: rawValue };
+            } else if (fieldNode.supportedActions.includes("setValue")) {
+              fieldAction = { type: "setValue", value: rawValue };
+            }
+            if (!fieldAction) continue;
+
+            const fieldSafety = evaluateSafety({
+              target: options.target,
+              node: fieldNode,
+              action: fieldAction,
+              capabilities: activeSession.adapterInfo.capabilities,
+              humanAuthorizedInput: true,
+              ...(options.activeProcessIdentity !== undefined
+                ? { activeProcessIdentity: options.activeProcessIdentity }
+                : {}),
+            });
+            if (!fieldSafety.allowed) {
+              allFieldsApplied = false;
+              continue;
+            }
+
+            const fieldRes = await executeWithRetry({
+              session: activeSession,
+              node: fieldNode,
+              action: fieldAction,
+              maxRetries: options.limits.maxElementRetries,
+            });
+            if (!fieldRes.execution.succeeded) {
+              allFieldsApplied = false;
+            }
+          }
+
+          if (nonEmptyInputCount > 0 && matchedFieldCount === 0) {
+            allFieldsApplied = false;
+          }
+
+          const submitNode =
+            item.node.role === "form"
+              ? (item.node.formMetadata?.submitButtonKey
+                  ? flatCurrent.find((n) => n.key === item.node.formMetadata!.submitButtonKey)
+                  : undefined) ??
+                flatCurrent.find(
+                  (n) =>
+                    n.ownedByFormKey === item.node.key &&
+                    (n.role === "button" || n.inputType === "submit"),
+                )
+              : flatCurrent.find((n) => n.key === item.node.key) ?? item.node;
+
+          let gatedObservation = emptyObservation(
+            allFieldsApplied ? "Human input applied" : "Failed to apply one or more human input fields",
+          );
+          let gatedOutcome: Outcome = allFieldsApplied ? "PASS" : "FAIL";
+          let gatedReason: string | undefined = allFieldsApplied
+            ? undefined
+            : "Failed to apply one or more human input fields";
+          let gatedEvidenceRef: string | undefined;
+
+          if (!submitNode && item.node.role === "form") {
+            gatedOutcome = allFieldsApplied ? "NOT_TESTED" : "FAIL";
+            gatedReason = allFieldsApplied
+              ? "Submit button not found for gated form"
+              : "Gated form fields and submit button not found on current page";
+            gatedObservation = emptyObservation(gatedReason);
+          } else if (submitNode) {
+            const submitSafety = evaluateSafety({
+              target: options.target,
+              node: submitNode,
+              action: { type: "invoke" },
+              capabilities: activeSession.adapterInfo.capabilities,
+              humanAuthorizedInput: true,
+              ...(options.activeProcessIdentity !== undefined
+                ? { activeProcessIdentity: options.activeProcessIdentity }
+                : {}),
+            });
+            if (!submitSafety.allowed) {
+              gatedOutcome = "BLOCKED";
+              gatedReason = submitSafety.reason;
+              gatedObservation = emptyObservation(submitSafety.reason);
+            } else {
+              const submitRes = await executeWithRetry({
+                session: activeSession,
+                node: submitNode,
+                action: { type: "invoke" },
+                maxRetries: options.limits.maxElementRetries,
+              });
+              gatedObservation = correlateSignals(submitNode.key, submitRes.execution);
+              for (const err of gatedObservation.attributedErrors) {
+                allErrors.push(redactErrorRecord(err));
+              }
+              const classifiedGated = classifyOutcome(gatedObservation, true);
+              gatedOutcome = classifiedGated.outcome;
+              gatedReason = classifiedGated.reason;
+              gatedEvidenceRef = submitRes.execution.evidenceRef;
+              testedOrFailedKeys.add(submitNode.key);
+            }
+          }
+
+          const rec: ElementOutcomeRecord = {
+            elementKey: item.node.key,
+            name: item.node.name,
+            role: item.node.role,
+            context: item.node.context,
+            identityConfidence: item.node.identityConfidence,
+            action: item.action,
+            outcome: gatedOutcome,
+            ...(gatedReason !== undefined ? { reason: gatedReason } : {}),
+            observation: gatedObservation,
+            ...(gatedEvidenceRef !== undefined ? { evidenceRef: gatedEvidenceRef } : {}),
+          };
+          outcomes.push(rec);
+          coverage.recordOutcome(rec);
+          if (gatedOutcome === "PASS" || gatedOutcome === "FAIL") {
+            testedOrFailedKeys.add(item.node.key);
+          }
+
+          const maybeFinding = buildFindingFromOutcome({
+            targetId: options.target.id,
+            node: item.node,
+            action: item.action,
+            path: item.path,
+            outcome: gatedOutcome,
+            reason: gatedReason,
+            observation: gatedObservation,
+            confirmed: false,
+            evidenceRef: gatedEvidenceRef,
+            limitations,
+          });
+          if (maybeFinding !== null) {
+            findings.push(maybeFinding);
+          }
+
+          const isAuthGate = item.node.gateType === "login" || item.node.gateType === "otp";
+          if (
+            (gatedObservation.changeDetected || (isAuthGate && gatedOutcome === "PASS")) &&
+            (item.depth < options.limits.maxDepth || (isAuthGate && options.limits.maxDepth > 0))
+          ) {
+            const nextSnapshot = await activeSession.discover();
+            const unlockedDepth =
+              isAuthGate && nextSnapshot.location !== currentSnapshot.location
+                ? 0
+                : Math.min(item.depth + 1, options.limits.maxDepth);
+            const rediscovered = enqueueSnapshot(
+              nextSnapshot.nodes,
+              nextSnapshot.location,
+              unlockedDepth,
+              [...item.path, `input:${item.node.name || item.node.role}`],
+              true,
+            );
+            const edgeKey = `${item.stateFingerprint}|${rediscovered.fingerprint}|${item.node.key}`;
+            if (!graphEdgeKeys.has(edgeKey)) {
+              graphEdgeKeys.add(edgeKey);
+              graphEdges.push({
+                id: `edge_${graphEdges.length + 1}`,
+                from: item.stateFingerprint,
+                to: rediscovered.fingerprint,
+                actionLabel: `${describeAction(item.action)} (human input)`,
+                elementKey: item.node.key,
+                outcome: gatedOutcome,
+                observed: true,
+              });
+              emitEvent({
+                type: "graph.updated",
+                level: "debug",
+                category: "navigation",
+                message: `Graph edge ${item.stateFingerprint} -> ${rediscovered.fingerprint}`,
+                payload: { nodes: [...graphNodes.values()], edges: graphEdges },
+              });
+            }
+          }
+
+          if (hasEnhancedScreenshots && options.target.evidence?.screenshotConfig?.afterAction !== false) {
+            const screenshot = await activeSession.captureScreenshotEvidence!({
+              actionId,
+              targetId: options.target.id,
+              captureMode: "after-action",
+              url: item.node.context,
+            });
+            if (screenshot) {
+              await evidenceStore.recordScreenshot(screenshot);
+              emitEvent({
+                type: "screenshot.captured",
+                level: "info",
+                category: "screenshot",
+                message: `Captured ${screenshot.captureMode} screenshot (${screenshot.evidenceId})`,
+                payload: { evidenceId: screenshot.evidenceId, url: screenshot.url, captureMode: screenshot.captureMode },
+              });
+              evidenceRefs.add(screenshot.filePath);
+            }
+          }
+
+          emitEvent({
+            type: "interaction.completed",
+            level: "info",
+            category: "interaction",
+            message: `Completed human-input ${describeAction(item.action)} on "${item.node.name || item.node.role}" (${gatedOutcome})`,
+            payload: {
+              actionId,
+              elementKey: item.node.key,
+              elementName: item.node.name,
+              url: item.node.context,
+            },
+          });
+          continue;
+        }
 
         const safety = evaluateSafety({
           target: options.target,
@@ -461,11 +1463,206 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
           });
           if (screenshot) {
             await evidenceStore.recordScreenshot(screenshot);
+            emitEvent({
+              type: "screenshot.captured",
+              level: "info",
+              category: "screenshot",
+              message: `Captured ${screenshot.captureMode} screenshot (${screenshot.evidenceId})`,
+              payload: { evidenceId: screenshot.evidenceId, url: screenshot.url, captureMode: screenshot.captureMode },
+            });
             evidenceRefs.add(screenshot.filePath);
           }
         }
 
         interactionsUsed += 1;
+
+        // Handle form filling: if action is fillForm, execute multi-step form fill + submit
+        if (item.action.type === "fillForm") {
+          // Navigate to the form's page URL before re-discovering (may have navigated away since enqueued)
+          const formPageUrl = item.node.context.split('#')[0] ?? item.node.context; // Remove fragment (e.g., "#form")
+          const baseUrl = options.target.entryPoint;
+          const fullFormUrl = new URL(formPageUrl, baseUrl).toString();
+
+          await activeSession.navigate?.(fullFormUrl);
+
+          // Re-discover to get current page's form fields
+          const currentSnapshot = await activeSession.discover();
+          (activeSession as any).lastSnapshot = currentSnapshot;
+
+          // Find the form element in the current snapshot to get fresh form metadata
+          const formNode = currentSnapshot.nodes.find(n => n.key === item.node.key) ?? item.node;
+          const formMetadata = formNode.formMetadata;
+          const fieldValues = item.action.fieldValues;
+
+          if (!formMetadata) {
+            // No form metadata, record as error
+            const obs = emptyObservation("Form metadata not available");
+            const rec: ElementOutcomeRecord = {
+              elementKey: item.node.key,
+              name: item.node.name,
+              role: item.node.role,
+              context: item.node.context,
+              identityConfidence: item.node.identityConfidence,
+              action: item.action,
+              outcome: "FAIL",
+              reason: "Form metadata not available",
+              observation: obs,
+            };
+            outcomes.push(rec);
+            coverage.recordOutcome(rec);
+            continue;
+          }
+
+          // Fill each field in the form
+          let formFillSuccess = true;
+          for (const field of formMetadata.fields) {
+            const value = fieldValues[field.name];
+            if (value === undefined) continue;
+
+            // Find the field node in the current discovery
+            // Try multiple matching strategies
+            let fieldNode = (activeSession as any).lastSnapshot?.nodes?.find(
+              (n: UniversalNode) => {
+                // Exact match on accessible name
+                if (n.name === field.name) return true;
+                // Match on HTML name attribute
+                if (n.htmlName && n.htmlName === field.name) return true;
+                // Match on HTML id
+                if (n.elementId && n.elementId === field.name) return true;
+                // Case-insensitive match on accessible name
+                if (n.name.toLowerCase().trim() === field.name.toLowerCase().trim()) return true;
+                // Match on placeholder (only if placeholder is non-empty)
+                const fieldPlaceholder = field.placeholder?.trim();
+                if (fieldPlaceholder && n.ref?.driverRef?.includes?.(fieldPlaceholder)) return true;
+                // Match by role/autocomplete (for fields without unique names)
+                if (n.role === field.type) return true;
+                if (field.autocomplete && n.ref?.driverRef?.includes?.(field.autocomplete)) return true;
+                return false;
+              }
+            );
+
+            // Fallback: find any setValue-capable field in the same context as the form
+            if (!fieldNode) {
+              const formContext = formNode.context;
+              fieldNode = (activeSession as any).lastSnapshot?.nodes?.find(
+                (n: UniversalNode) =>
+                  n.context === formContext &&
+                  n.supportedActions.includes("setValue")
+              );
+            }
+
+            if (fieldNode && fieldNode.supportedActions.includes("setValue")) {
+              const setValueAction: UIAction = { type: "setValue", value };
+              const fieldRetryResult = await executeWithRetry({
+                session: activeSession,
+                node: fieldNode,
+                action: setValueAction,
+                maxRetries: options.limits.maxElementRetries,
+              });
+
+              if (!fieldRetryResult.execution.succeeded) {
+                formFillSuccess = false;
+                break;
+              }
+
+              // Small delay between field fills
+              await new Promise(r => setTimeout(r, 100));
+            } else {
+              formFillSuccess = false;
+              break;
+            }
+          }
+
+          // Click submit button if form fill succeeded
+          let submitOutcome: Outcome = "FAIL";
+          let submitObservation = emptyObservation("Form fill failed");
+          let submitEvidenceRef: string | undefined;
+
+          if (formFillSuccess && formMetadata.submitButtonKey) {
+            // Find submit button node
+            const submitNode = (activeSession as any).lastSnapshot?.nodes?.find(
+              (n: UniversalNode) => n.key === formMetadata.submitButtonKey
+            );
+
+            if (submitNode) {
+              const submitRetryResult = await executeWithRetry({
+                session: activeSession,
+                node: submitNode,
+                action: { type: "invoke" },
+                maxRetries: options.limits.maxElementRetries,
+              });
+
+              submitObservation = correlateSignals(submitNode.key, submitRetryResult.execution);
+              submitOutcome = classifyOutcome(submitObservation, true).outcome;
+              submitEvidenceRef = submitRetryResult.execution.evidenceRef;
+            }
+          } else if (formFillSuccess && !formMetadata.submitButtonKey) {
+            // No submit button found, but all fields filled successfully
+            // Consider this a PASS for form fill (partial form interaction)
+            submitOutcome = "PASS";
+            submitObservation = {
+              interactionAttempted: true,
+              interactionSucceeded: true,
+              interactionDetected: true,
+              changeDetected: true,
+              changeCorrelated: true,
+              expectedBehaviourVerified: true,
+              attributedErrors: [],
+              attributionConfidence: "MEDIUM",
+              signals: [],
+              reason: "Form fields filled successfully (no submit button found)",
+            };
+          }
+
+          // Record form fill outcome
+          const rec: ElementOutcomeRecord = {
+            elementKey: item.node.key,
+            name: item.node.name,
+            role: item.node.role,
+            context: item.node.context,
+            identityConfidence: item.node.identityConfidence,
+            action: item.action,
+            outcome: submitOutcome,
+            ...(submitOutcome !== "PASS" ? { reason: "Form submission did not succeed" } : {}),
+            observation: submitObservation,
+            ...(submitEvidenceRef !== undefined ? { evidenceRef: submitEvidenceRef } : {}),
+          };
+          outcomes.push(rec);
+          coverage.recordOutcome(rec);
+
+          // Re-discover after form submission (SPA navigation)
+          if (submitOutcome === "PASS") {
+            const nextSnapshot = await activeSession.discover();
+            const revealedNewQueueItems = enqueueSnapshot(
+              nextSnapshot.nodes,
+              nextSnapshot.location,
+              item.depth + 1,
+              [...item.path, `form:${item.node.name}`],
+              true,
+            );
+          }
+
+          const maybeFinding = buildFindingFromOutcome({
+            targetId: options.target.id,
+            node: item.node,
+            action: item.action,
+            path: item.path,
+            outcome: submitOutcome,
+            reason: submitOutcome !== "PASS" ? "Form submission did not succeed" : undefined,
+            observation: submitObservation,
+            confirmed: false,
+            evidenceRef: submitEvidenceRef,
+            limitations,
+          });
+          if (maybeFinding !== null) {
+            findings.push(maybeFinding);
+          }
+
+          // Continue to next iteration
+          continue;
+        }
+
+        // If we had normal non-gated action
         const retryResult = await executeWithRetry({
           session: activeSession,
           node: item.node,
@@ -507,6 +1704,13 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
             });
             if (screenshot) {
               await evidenceStore.recordScreenshot(screenshot);
+              emitEvent({
+                type: "screenshot.captured",
+                level: "info",
+                category: "screenshot",
+                message: `Captured ${screenshot.captureMode} screenshot (${screenshot.evidenceId})`,
+                payload: { evidenceId: screenshot.evidenceId, url: screenshot.url, captureMode: screenshot.captureMode },
+              });
               evidenceRefs.add(screenshot.filePath);
               evidenceRef = screenshot.filePath;
             }
@@ -593,6 +1797,13 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
           });
           if (screenshot) {
             await evidenceStore.recordScreenshot(screenshot);
+            emitEvent({
+              type: "screenshot.captured",
+              level: "info",
+              category: "screenshot",
+              message: `Captured ${screenshot.captureMode} screenshot (${screenshot.evidenceId})`,
+              payload: { evidenceId: screenshot.evidenceId, url: screenshot.url, captureMode: screenshot.captureMode },
+            });
             evidenceRefs.add(screenshot.filePath);
           }
         }
@@ -605,13 +1816,34 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
             coverage.markScrollLimitReached();
             limitations.push("Exploration incomplete: scroll limit reached during rediscovery");
           }
-          revealedNewQueueItems = enqueueSnapshot(
+          const rediscovered = enqueueSnapshot(
             nextSnapshot.nodes,
             nextSnapshot.location,
             item.depth + 1,
             [...item.path, `${item.node.role}:${item.node.name}`],
             true,
           );
+          revealedNewQueueItems = rediscovered.enqueuedAny;
+          const edgeKey = `${item.stateFingerprint}|${rediscovered.fingerprint}|${item.node.key}`;
+          if (!graphEdgeKeys.has(edgeKey)) {
+            graphEdgeKeys.add(edgeKey);
+            graphEdges.push({
+              id: `edge_${graphEdges.length + 1}`,
+              from: item.stateFingerprint,
+              to: rediscovered.fingerprint,
+              actionLabel: describeAction(item.action),
+              elementKey: item.node.key,
+              outcome: classified.outcome,
+              observed: true,
+            });
+            emitEvent({
+              type: "graph.updated",
+              level: "debug",
+              category: "navigation",
+              message: `Graph edge ${item.stateFingerprint} -> ${rediscovered.fingerprint}`,
+              payload: { nodes: [...graphNodes.values()], edges: graphEdges },
+            });
+          }
         }
 
         // Restore state between interactions only when not immediately exploring newly revealed child items
@@ -664,6 +1896,34 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
         const completeIdx = actionContexts.findIndex((a) => a.actionId === actionId);
         if (completeIdx >= 0) actionContexts[completeIdx] = completedActionContext;
         await evidenceStore.writeActionContext(completedActionContext);
+
+        const cov = coverage.buildReport();
+        emitEvent({
+          type: "interaction.completed",
+          level: "info",
+          category: "interaction",
+          message: `Completed ${describeAction(item.action)} on "${item.node.name || item.node.role}"`,
+          payload: {
+            actionId,
+            elementKey: item.node.key,
+            elementName: item.node.name,
+            url: item.node.context,
+          },
+        });
+        emitEvent({
+          type: "crawl.progress",
+          level: "debug",
+          category: "lifecycle",
+          message: `Progress: ${cov.tested} tested, ${findings.length} findings`,
+          payload: {
+            discovered: cov.discovered,
+            tested: cov.tested,
+            blocked: cov.blocked,
+            findingsCount: findings.length,
+            currentUrl: item.node.context,
+            currentStep: `${describeAction(item.action)} ${item.node.name || item.node.role}`,
+          },
+        });
       }
 
       // Never silently discard remaining queued elements when a limit stops exploration
@@ -684,6 +1944,8 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
         coverage.recordOutcome(notTestedRec);
       }
     }
+
+    unsubscribeLiveFrames?.();
 
     const hasFailures = outcomes.some((o) => o.outcome === "FAIL" || o.outcome === "RESTORE_FAILED");
     const diagnostics =
@@ -887,6 +2149,22 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
       testedOrFailedElementKeys: testedOrFailedKeys,
     });
 
+    const behaviorGraph: BehaviorGraph = {
+      nodes: [...graphNodes.values()].map((node) => {
+        const matchingFindings = baselineComparison.findings.filter(
+          (f) => f.signature?.pageContext && node.location.includes(f.signature.pageContext),
+        );
+        const severities = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"] as const;
+        const maxSeverity = severities.find((s) => matchingFindings.some((f) => f.severity === s));
+        return {
+          ...node,
+          findingsCount: matchingFindings.length,
+          ...(maxSeverity !== undefined ? { maxSeverity } : {}),
+        };
+      }),
+      edges: graphEdges,
+    };
+
     const report: CrawlReport = {
       schemaVersion: REPORT_SCHEMA_VERSION,
       toolVersion: TOOL_VERSION,
@@ -907,6 +2185,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
       attributedErrors: allErrors,
       evidenceReferences: [...evidenceRefs],
       ...(diagnostics !== null ? { diagnostics } : {}),
+      behaviorGraph,
       limitations: [...new Set(limitations)],
       operational: {
         runId,

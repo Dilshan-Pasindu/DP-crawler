@@ -183,8 +183,9 @@ export function evaluateSafety(params: {
   readonly action: UIAction;
   readonly capabilities: AdapterCapabilities;
   readonly activeProcessIdentity?: string;
+  readonly humanAuthorizedInput?: boolean;
 }): SafetyEvaluationResult {
-  const { target, node, action, capabilities, activeProcessIdentity } = params;
+  const { target, node, action, capabilities, activeProcessIdentity, humanAuthorizedInput = false } = params;
   const { safety } = target;
   const candidateFields = [
     node.name,
@@ -298,6 +299,14 @@ export function evaluateSafety(params: {
   );
 
   if (risk.risky) {
+    if (humanAuthorizedInput) {
+      return {
+        allowed: true,
+        ruleLayer: "exception",
+        reason: "Human-in-the-loop input explicitly authorized by operator",
+      };
+    }
+
     const envVerified =
       safety.verificationLevel === "HIGH" || safety.verificationLevel === "MEDIUM";
 

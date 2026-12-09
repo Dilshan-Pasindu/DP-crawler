@@ -6,6 +6,7 @@ export interface QueueItem {
   readonly depth: number;
   readonly path: readonly string[];
   readonly stateFingerprint: string;
+  readonly location?: string;
 }
 
 export interface QueueLimits {

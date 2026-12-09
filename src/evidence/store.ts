@@ -4,7 +4,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { mkdir, writeFile, readFile, readdir, stat, open, type FileHandle } from "node:fs/promises";
+import { appendFile, mkdir, writeFile, readFile, readdir, stat, open, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import type {
   RawCdpEvent,
@@ -241,6 +241,7 @@ export class EvidenceStore {
   async recordScreenshot(evidence: ScreenshotEvidence): Promise<void> {
     if (this.finalized) return;
     this.screenshots.push(evidence);
+    await appendFile(path.join(this.evidenceDir, "screenshots.jsonl"), `${JSON.stringify(evidence)}\n`, "utf8");
   }
 
   /**
@@ -463,8 +464,9 @@ export async function loadRunEvidence(runDir: string): Promise<{
   ]);
 
   // Load screenshots from manifest
-  const screenshots: ScreenshotEvidence[] = [];
+  const screenshots = await loadJsonl<ScreenshotEvidence>("screenshots.jsonl");
   for (const sf of manifest.evidence.screenshots.files) {
+    if (screenshots.some((s) => s.evidenceId === sf.evidenceId)) continue;
     const screenshotPath = path.join(resolvedRunDir, sf.file);
     try {
       const statResult = await stat(screenshotPath);
