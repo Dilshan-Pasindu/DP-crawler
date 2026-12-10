@@ -19,7 +19,6 @@ export async function buildCapabilityMatrix(
   registry: AdapterRegistry = createDefaultRegistry()
 ): Promise<AdapterCapabilityMatrixEntry[]> {
   const entries: AdapterCapabilityMatrixEntry[] = [];
-  const hasLlmKey = Boolean(process.env.OPENAI_API_KEY || process.env.DP_CRAWLER_LLM_API_KEY);
 
   for (const kind of registry.listKinds()) {
     const adapter = registry.get(kind);
@@ -44,7 +43,7 @@ export async function buildCapabilityMatrix(
 
     if (kind === "mock") continue;
     const platform = adapter.info.platform as PlatformKind;
-    const matrix = buildCapabilitiesForAdapter(kind as AdapterKind, adapter.info.capabilities, hasLlmKey);
+    const matrix = buildCapabilitiesForAdapter(kind as AdapterKind, adapter.info.capabilities);
 
     entries.push({
       adapter: kind as AdapterKind,
@@ -66,15 +65,12 @@ function buildCapabilitiesForAdapter(
     readonly networkObservation: boolean;
     readonly accessibilityEvents: boolean;
     readonly stateRestore: boolean;
-  },
-  hasLlmKey: boolean
+  }
 ): AdapterCapabilityMatrixEntry["capabilities"] {
-  const level2 = hasLlmKey
-    ? status("supported", null, VERIFIED_AT)
-    : status(
-        "not_verified",
-        "External LLM API key (OPENAI_API_KEY / DP_CRAWLER_LLM_API_KEY) not configured; deterministic fallback active."
-      );
+  const level2 = status(
+    "supported",
+    "Post-crawl Level 2 enrichment is supported. Provider credentials and availability are checked on the machine executing the crawl."
+  );
 
   const pauseResume = status(
     "unsupported",
@@ -114,11 +110,11 @@ function buildCapabilitiesForAdapter(
         navigation: status("supported", null, VERIFIED_AT),
         domInspection: status("supported", null, VERIFIED_AT),
         accessibility: status(
-          "unsupported",
-          "Electron CDP adapter targets renderer DOM and HTML <dialog>; native OS accessibility tree is not exposed."
+          "not_verified",
+          "Native accessibility is available only through the identity-gated AX/UIA fallback when no CDP endpoint is supplied."
         ),
-        screenshots: status("supported", null, VERIFIED_AT),
-        networkMonitoring: status("supported", null, VERIFIED_AT),
+        screenshots: status("supported", "Renderer CDP only; native fallback disables screenshots until masking is verified.", VERIFIED_AT),
+        networkMonitoring: status("supported", "Renderer CDP only; native fallback cannot intercept network traffic.", VERIFIED_AT),
         consoleDiagnostics: status("supported", null, VERIFIED_AT),
         runtimeExceptions: status("supported", null, VERIFIED_AT),
         websocketInspection: status("unsupported", "WebSocket frame inspection is not implemented for Electron CDP."),
@@ -147,11 +143,24 @@ function buildCapabilitiesForAdapter(
         interactiveInput: status("unsupported", "Human-in-the-loop gated element handling is not supported on native macOS AXUIElement."),
       };
     case "tauri-webview":
+      if (process.platform === "win32") return {
+        navigation: status("not_verified", "WebView2 CDP can navigate the renderer; UIA fallback can act on accessible native controls only."),
+        domInspection: status("not_verified", "Available through WebView2 CDP only; UIA fallback has no DOM access."),
+        accessibility: status("not_verified", "UIA fallback requires a matching local executable and process identity."),
+        screenshots: status("not_verified", "Available through WebView2 CDP only; UIA fallback disables screenshots."),
+        networkMonitoring: status("not_verified", "Available through WebView2 CDP only; UIA fallback cannot intercept network traffic."),
+        consoleDiagnostics: status("not_verified", "Available through WebView2 CDP only."),
+        runtimeExceptions: status("not_verified", "Available through WebView2 CDP only."),
+        websocketInspection: status("unsupported", "WebSocket frame inspection is not implemented for Tauri."),
+        stateRestore: status("unsupported", "General Tauri state restoration is not supported."),
+        level1Analysis: level1, level2Analysis: level2, pauseResume, cancel,
+        interactiveInput: status("unsupported", "Human input gating is not implemented for embedded native fallback."),
+      };
       return {
-        navigation: status("unsupported", "Tauri macOS WKWebView exposes outer shell AXUIElement only; inner DOM navigation is not supported."),
+        navigation: status("not_verified", "macOS native fallback can activate accessible shell controls after target identity and Accessibility trust checks; inner WKWebView DOM navigation remains unavailable."),
         domInspection: status("not_verified", "Windows WebView2 DOM inspection is unverified on macOS; WKWebView inner DOM is unsupported."),
-        accessibility: status("not_verified", "Outer shell AXUIElement on macOS only."),
-        screenshots: status("not_verified", "Outer shell capture only on macOS."),
+        accessibility: status("not_verified", "macOS native AXUIElement fallback requires a verified app identity and Accessibility permission; renderer DOM is not exposed."),
+        screenshots: status("unsupported", "macOS native fallback disables screenshots until sensitive-region masking can be verified."),
         networkMonitoring: status("unsupported", "WKWebView network traffic is not exposed over CDP on macOS."),
         consoleDiagnostics: status("unsupported", "Inner WKWebView console is not exposed."),
         runtimeExceptions: status("unsupported", "Inner WKWebView exceptions are not exposed."),

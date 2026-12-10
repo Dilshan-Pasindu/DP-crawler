@@ -122,8 +122,10 @@ export async function assertSessionAuthenticated(
   page: Page,
   target: TargetDescriptor,
   initialStatus: number | null,
+  verifyInteractive = false,
 ): Promise<void> {
-  if (target.auth === undefined || target.auth.mode === "none") {
+  if (target.auth === undefined || target.auth.mode === "none" ||
+    (target.auth.mode === "interactive" && !verifyInteractive)) {
     return;
   }
 
@@ -170,7 +172,7 @@ export async function captureInteractiveWebAuth(params: {
     await params.waitForReady(page);
 
     if (page.isClosed()) throw new Error("Keep the authentication window open until capture completes.");
-    await assertSessionAuthenticated(page, params.target, null);
+    await assertSessionAuthenticated(page, params.target, null, true);
     const storageState = await context.storageState({});
 
     const sessionEntries = await page.evaluate(`() => {

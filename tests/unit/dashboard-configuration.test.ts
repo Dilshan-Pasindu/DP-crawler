@@ -75,12 +75,70 @@ describe("Dashboard effective configuration", () => {
     expect(() => buildTargetDescriptor("p", { ...config, target: { ...config.target, platform: "java", adapter: "java-access-bridge" } }, "/tmp", "r", "linux")).toThrow("not supported on host linux");
   });
 
+  it("forwards an explicit native fallback identity without inventing one", () => {
+    const config = preset();
+    const electron = { ...config, target: { platform: "electron" as const, adapter: "electron-cdp" as const,
+      entryPoint: "/Applications/Fixture.app", processIdentity: "com.example.fixture" } };
+    expect(buildTargetDescriptor("p", electron, "/tmp", "r", "darwin").processIdentity).toBe("com.example.fixture");
+    expect(targetFor(config).processIdentity).toBeUndefined();
+    expect(CrawlPresetInputSchema.parse({ ...electron, target: { ...electron.target, processIdentity: " " } }).target.processIdentity).toBeUndefined();
+  });
+
   it("preserves auth references and rejects missing credentials configuration without storing values", () => {
     const config = preset();
     const auth = { mode: "replay" as const, storageStatePath: "auth/state.json", sessionStoragePath: "auth/session.json", expectedAuthenticatedSelector: "#account" };
     expect(targetFor({ ...config, auth }).auth).toEqual(auth);
     expect(CrawlPresetInputSchema.safeParse({ ...config, auth: { mode: "api-token" } }).success).toBe(false);
     expect(CrawlPresetInputSchema.safeParse({ ...config, safety: { ...config.safety, allowHttpMutations: [{ method: "POST", endpoint: "/*", reason: "Unsafe broad rule" }] } }).success).toBe(false);
+  });
+
+  it("forwards validated expected workflow results to the crawler target", () => {
+    const config = preset();
+    const criterion = { actionKey: "el_0123456789abcdef", expectedPath: "/dashboard", expectedVisibleTestId: "dashboard-home" };
+    const parsed = CrawlPresetInputSchema.parse({ ...config, successCriteria: [criterion] });
+    expect(targetFor({ ...config, ...parsed }).successCriteria).toEqual([criterion]);
+    expect(CrawlPresetInputSchema.safeParse({ ...config, successCriteria: [criterion, criterion] }).success).toBe(false);
+  });
+
+  it("forwards an explicit visual baseline to screenshot comparison", () => {
+    const config = preset();
+    const parsed = CrawlPresetInputSchema.parse({
+      ...config, capture: { ...config.capture, visualBaselinePath: "/tmp/reviewed-initial.png" },
+    });
+    expect(targetFor({ ...config, ...parsed }).evidence?.visualBaselinePath).toBe("/tmp/reviewed-initial.png");
+  });
+
+  it("forwards bounded Level 2 settings without storing a credential value", () => {
+    const config = preset();
+    const parsed = CrawlPresetInputSchema.parse({ ...config, capture: { ...config.capture,
+      level2Analysis: true, level2Provider: "openai-compatible", level2Model: "test-model",
+      level2Endpoint: "https://example.test/v1/chat/completions", level2ApiKeyEnvVar: "TEST_LLM_KEY",
+      level2MaxEvidenceBytes: 4096, level2TimeoutSeconds: 12,
+    } });
+    expect(targetFor({ ...config, ...parsed }).evidence?.analysis?.level2).toMatchObject({
+      enabled: true, provider: "openai-compatible", model: "test-model",
+      endpoint: "https://example.test/v1/chat/completions", apiKeyEnvVar: "TEST_LLM_KEY",
+      maxEvidenceBytes: 4096, timeoutSeconds: 12,
+    });
+    expect(CrawlPresetInputSchema.safeParse({ ...config, capture: { ...config.capture,
+      level2MaxEvidenceBytes: 1,
+    } }).success).toBe(false);
+  });
+
+  it("accepts OpenRouter free routing and rejects billable model IDs and custom endpoints", () => {
+    const config = preset();
+    const capture = { ...config.capture, level2Analysis: true, level2Provider: "openrouter-free",
+      level2Model: "openrouter/free", level2ApiKeyEnvVar: "OPENROUTER_API_KEY" };
+    const parsed = CrawlPresetInputSchema.parse({ ...config, capture });
+    expect(targetFor({ ...config, ...parsed }).evidence?.analysis?.level2).toMatchObject({
+      provider: "openrouter-free", model: "openrouter/free", apiKeyEnvVar: "OPENROUTER_API_KEY",
+    });
+    expect(CrawlPresetInputSchema.parse({ ...config, capture: { ...capture, level2Model: undefined } }).capture.level2Model).toBe("openrouter/free");
+    expect(CrawlPresetInputSchema.safeParse({ ...config, capture: { ...capture, level2Model: "openai/gpt-4o" } }).success).toBe(false);
+    expect(CrawlPresetInputSchema.safeParse({ ...config, capture: { ...capture,
+      level2Endpoint: "https://other.example/v1/chat/completions" } }).success).toBe(false);
+    expect(CrawlPresetInputSchema.safeParse({ ...config, capture: { ...capture,
+      level2ApiKeyEnvVar: "UNRELATED_SECRET" } }).success).toBe(false);
   });
 
   it("honors external-navigation and automatic-form settings without overriding human gates", () => {

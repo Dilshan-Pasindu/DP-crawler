@@ -211,6 +211,9 @@ export interface AdapterSession {
    */
   discover(): Promise<StateSnapshot>;
 
+  /** Verifies a configured web selector without modifying application state. */
+  isSelectorVisible?(selector: string): Promise<boolean>;
+
   /**
    * Re-resolves a previously discovered node after state changes or detachment.
    */
@@ -259,6 +262,12 @@ export interface AdapterSession {
    * Disposes all underlying browser/process resources cleanly.
    */
   dispose(): Promise<void>;
+
+  /** Bounded, body-free browser protocol metadata captured before navigation. */
+  drainProtocolEvents?(): {
+    readonly events: readonly { readonly method: string; readonly params: Readonly<Record<string, unknown>>; readonly receivedAt: string }[];
+    readonly truncated: boolean;
+  };
 
   /**
    * Optional: Subscribe to live viewport frames (base64 JPEG/PNG) during active execution.

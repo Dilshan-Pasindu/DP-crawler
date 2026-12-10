@@ -1,9 +1,11 @@
 import http from "node:http";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { createDashboardServer } from "../../src/dashboard/server/server.js";
+import { loadRunEvidence } from "../../src/evidence/store.js";
 import type { CrawlReport } from "../../src/model/index.js";
 
 it.each([false, true])("dashboard login HTTP exception permitted=%s", async permitted => {
@@ -67,6 +69,30 @@ it.each([false, true])("dashboard login HTTP exception permitted=%s", async perm
     const rawReport = await readFile(path.join(session.outputDir, "report.json"), "utf8");
     const report = JSON.parse(rawReport) as CrawlReport;
     expect(rawReport).not.toContain("fixture-secret-value");
+    const evidenceDir = path.join(session.outputDir, session.runId);
+    const manifest = JSON.parse(await readFile(path.join(evidenceDir, "manifest.json"), "utf8"));
+    const normalizedText = await readFile(path.join(evidenceDir, "evidence/normalized-events.jsonl"), "utf8");
+    const correlationText = await readFile(path.join(evidenceDir, "evidence/correlations.jsonl"), "utf8");
+    expect(manifest.evidence.normalizedEvents.count).toBeGreaterThan(0);
+    expect(manifest.evidence.normalizedEvents.count).toBe(normalizedText.trim().split("\n").length);
+    expect(manifest.evidence.normalizedEvents.sha256).toBe(createHash("sha256").update(normalizedText).digest("hex"));
+    expect(manifest.evidence.correlations.count).toBe(correlationText.trim().split("\n").length);
+    expect(manifest.evidence.correlations.sha256).toBe(createHash("sha256").update(correlationText).digest("hex"));
+    const rawProtocolText = await readFile(path.join(evidenceDir, "evidence/raw-cdp.jsonl"), "utf8");
+    expect(manifest.evidence.rawCdpEvents.count).toBeGreaterThan(0);
+    expect(manifest.evidence.rawCdpEvents.count).toBe(rawProtocolText.trim().split("\n").length);
+    expect(manifest.evidence.rawCdpEvents.sha256).toBe(createHash("sha256").update(rawProtocolText).digest("hex"));
+    expect(rawProtocolText).not.toContain("fixture-secret-value");
+    expect(rawProtocolText).not.toContain("test@example.com");
+    expect(rawProtocolText).not.toContain("postData");
+    expect(manifest.evidence.correlations.count).toBeGreaterThan(0);
+    expect(normalizedText).not.toContain("fixture-secret-value");
+    expect(correlationText).not.toContain("fixture-secret-value");
+    if (!permitted) {
+      expect(normalizedText).toContain("safety-policy-blocked");
+      const networkText = await readFile(path.join(evidenceDir, "evidence/network-requests.jsonl"), "utf8");
+      expect(networkText).toContain("blocked-by-policy");
+    }
     const outcomes = JSON.stringify(report.elementOutcomes.map(({ name, outcome, reason }) => ({ name, outcome, reason })));
     expect(loginPosts, outcomes).toBe(permitted ? 1 : 0);
     expect(unrelatedPosts).toBe(0);
@@ -77,6 +103,10 @@ it.each([false, true])("dashboard login HTTP exception permitted=%s", async perm
       const events = await storage.loadSessionEvents(session.id);
       expect(events.some(event => event.type === "network.failure" && event.payload.blockedBySafetyGuard === true)).toBe(true);
     }
+    await writeFile(path.join(evidenceDir, "evidence/normalized-events.jsonl"), normalizedText.replace("application", "tampered"));
+    await expect(loadRunEvidence(session.outputDir)).rejects.toThrow("Finalized evidence integrity mismatch: normalized-events.jsonl");
+    await writeFile(path.join(evidenceDir, "evidence/normalized-events.jsonl"), "{broken-json}\n");
+    await expect(loadRunEvidence(session.outputDir)).rejects.toThrow("Corrupt finalized evidence stream: normalized-events.jsonl");
   } finally {
     if (sessionId) await crawlManager.cancelCrawl(sessionId);
     await app.close();

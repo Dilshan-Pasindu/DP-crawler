@@ -27,6 +27,7 @@ interface RawDomElement {
   readonly tooltip?: string;
   readonly destination?: string;
   readonly value?: string;
+  readonly stateMarkers?: readonly string[];
   readonly inputType?: string;
   readonly bounds?: Bounds;
   readonly visible: boolean;
@@ -292,6 +293,13 @@ const EXTRACT_ELEMENTS_SCRIPT = `(() => {
     const rect = el.getBoundingClientRect();
     const visible = isVisible(el);
     const enabled = !(el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true');
+    const stateMarkers = ['selected', 'expanded', 'checked', 'pressed'].flatMap((state) => {
+      const value = el.getAttribute('aria-' + state);
+      return value === 'true' || value === 'false' ? [state + ':' + value] : [];
+    });
+    if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio') && !el.hasAttribute('aria-checked')) {
+      stateMarkers.push('checked:' + String(Boolean(el.checked)));
+    }
     const supportedActions = ['focus'];
     if (role === 'textbox' && tag !== 'button') {
       supportedActions.unshift('setValue');
@@ -325,6 +333,7 @@ const EXTRACT_ELEMENTS_SCRIPT = `(() => {
       tooltip,
       destination,
       value: 'value' in el && typeof el.value === 'string' ? el.value : undefined,
+      stateMarkers,
       inputType: tag === 'input' ? (el.getAttribute('type') || 'text') : undefined,
       bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
       visible,
@@ -506,6 +515,7 @@ function mapRawElementsToNodes(rawElements: readonly RawDomElement[]): Universal
       ...(raw.tooltip !== undefined ? { tooltip: raw.tooltip } : {}),
       ...(raw.destination !== undefined ? { destination: raw.destination } : {}),
       ...(raw.value !== undefined ? { value: raw.value } : {}),
+      ...(raw.stateMarkers !== undefined ? { stateMarkers: raw.stateMarkers } : {}),
       ...(ordinal !== undefined ? { ordinal } : {}),
       ...(raw.bounds !== undefined ? { bounds: raw.bounds } : {}),
       ...(raw.htmlName !== undefined ? { htmlName: raw.htmlName } : {}),

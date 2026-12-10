@@ -7,10 +7,12 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { loadRunEvidence } from "../evidence/store.js";
 import { runLevel1Analysis } from "../brain/analysis/level1/index.js";
+import { analysisFindingToFinding, consolidateFindings } from "../brain/diagnosis.js";
+import { redactCrawlReport } from "../brain/redact.js";
 import { renderHtmlReport } from "../brain/report/html.js";
 import { renderJsonReport } from "../brain/report/json.js";
 import { renderMarkdownReport } from "../brain/report/markdown.js";
-import type { CrawlReport, Finding } from "../model/index.js";
+import type { CrawlReport } from "../model/index.js";
 import type { RunManifest } from "../evidence/types.js";
 
 export interface ReportRegenerateResult {
@@ -33,7 +35,11 @@ export async function runReportCommand(
     await mkdir(outDir, { recursive: true });
 
     // Prefer saved report.json if present; otherwise reconstruct from evidence + Level 1 analysis
-    const report = await loadOrReconstructReport(runDir, evidence);
+    const loadedReport = await loadOrReconstructReport(runDir, evidence);
+    const report = redactCrawlReport({
+      ...loadedReport,
+      findings: consolidateFindings(loadedReport.findings),
+    });
 
     await writeFile(path.join(outDir, "manifest.json"), JSON.stringify(evidence.manifest, null, 2), "utf8");
 
@@ -99,33 +105,9 @@ async function loadOrReconstructReport(
     }
   );
 
-  const findings: Finding[] = level1.findings.map((f, index) => ({
-    id: `reconstructed_${f.ruleId}_${index}`,
-    category: f.category,
-    severity: f.severity,
-    status: "NEW",
-    targetId: evidence.manifest.target.id,
-    elementKey: f.relatedActionIds[0] ?? "run-level",
-    elementName: f.title,
-    elementRole: "application",
-    identityConfidence: "MEDIUM",
-    outcome: "FAIL",
-    reproductionPath: f.relatedActionIds,
-    errorSummary: f.description,
-    attributionConfidence: f.confidence === "high" ? "HIGH" : f.confidence === "medium" ? "MEDIUM" : "LOW",
-    confirmed: f.confidence === "high",
-    evidenceRefs: f.evidenceRefs,
-    limitations: f.limitations,
-    signature: {
-      category: f.category,
-      elementKey: f.relatedActionIds[0] ?? "run-level",
-      targetId: evidence.manifest.target.id,
-      pageContext: evidence.manifest.target.entryPoint,
-      errorClassification: f.ruleId,
-      normalizedErrorMessage: f.title,
-      interactionContext: "reconstructed",
-    },
-  }));
+  const findings = consolidateFindings(level1.findings.map((finding) => analysisFindingToFinding(
+    finding, evidence.manifest.target.id, evidence.manifest.target.entryPoint,
+  )));
 
   const testedCount = evidence.actions.length;
   const failedCount = findings.length;

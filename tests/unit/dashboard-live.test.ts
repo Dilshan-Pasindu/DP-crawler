@@ -7,7 +7,7 @@ import { DashboardEventManager } from "../../src/dashboard/server/event-manager.
 import { InputRequestManager } from "../../src/dashboard/server/input-request-manager.js";
 import { EvidenceAccessService } from "../../src/dashboard/server/evidence-service.js";
 import { makeDefaultTarget } from "../helpers/mock-adapter.js";
-import { EvidenceStore } from "../../src/evidence/store.js";
+import { EvidenceStore, loadRunEvidence } from "../../src/evidence/store.js";
 import type { CrawlSessionRecord, InputRequest } from "../../src/dashboard/shared/types.js";
 
 const dirs: string[] = [];
@@ -35,6 +35,8 @@ describe("dashboard live data", () => {
     expect(await service.listSessionEvidence(session)).toMatchObject([{ evidenceId: "shot", width: 320, height: 240, redactionApplied: true }]);
     expect((await service.getScreenshotBuffer(session, "shot"))?.buffer.toString()).toBe("test-image");
     await evidence.finalize(makeDefaultTarget(), "test", [], "1", "test");
+    await writeFile(filePath, "altered-image");
+    await expect(loadRunEvidence(store.runsOutputDir)).rejects.toThrow("Finalized screenshot integrity mismatch: shot");
   });
 
   it("accepts an immediate input response and never persists or broadcasts its secret", async () => {

@@ -18,6 +18,10 @@ export const CrawlTargetSchema = z.object({
   entryPoint: z.string().min(1, "Entry point (URL, path, or identifier) is required"),
   workingDirectory: z.string().optional(),
   cdpEndpoint: z.string().optional(),
+  processIdentity: z.preprocess(
+    (value) => typeof value === "string" && !value.trim() ? undefined : value,
+    z.string().trim().min(1).optional(),
+  ),
 });
 
 export const FeatureScopeSchema = z.object({
@@ -42,6 +46,7 @@ export const CrawlCaptureSchema = z.object({
   screenshots: z.boolean().default(true),
   screenshotQuality: z.number().int().min(10).max(100).default(85),
   screenshotFormat: z.enum(["png", "jpeg"]).default("png"),
+  visualBaselinePath: z.string().min(1).optional(),
   fullPageScreenshots: z.boolean().default(false),
   domInspection: z.boolean().default(true),
   accessibilityInspection: z.boolean().default(true),
@@ -51,8 +56,27 @@ export const CrawlCaptureSchema = z.object({
   websocketMonitoring: z.boolean().default(true),
   level1Analysis: z.boolean().default(true),
   level2Analysis: z.boolean().default(false),
+  level2Provider: z.enum(["openai-compatible", "openrouter-free", "deterministic"]).default("openai-compatible"),
+  level2Model: z.string().trim().min(1).max(120).optional(),
+  level2Endpoint: z.string().url().optional(),
+  level2ApiKeyEnvVar: z.string().regex(/^[A-Z_][A-Z0-9_]*$/).optional(),
+  level2MaxEvidenceBytes: z.number().int().min(512).max(1_000_000).default(200_000),
+  level2TimeoutSeconds: z.number().int().min(1).max(120).default(60),
   enableInteractiveInput: z.boolean().default(true),
   showLiveBrowser: z.boolean().default(true),
+}).transform((capture) => ({ ...capture,
+  level2Model: capture.level2Model ?? (capture.level2Provider === "openrouter-free" ? "openrouter/free" : "gpt-4o-mini"),
+})).superRefine((capture, ctx) => {
+  if (capture.level2Provider !== "openrouter-free") return;
+  if (capture.level2Model !== "openrouter/free" && !/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+:free$/.test(capture.level2Model)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["level2Model"], message: "Choose openrouter/free or a model ID ending in :free" });
+  }
+  if (capture.level2Endpoint && capture.level2Endpoint !== "https://openrouter.ai/api/v1/chat/completions") {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["level2Endpoint"], message: "OpenRouter free uses the official OpenRouter endpoint" });
+  }
+  if (capture.level2ApiKeyEnvVar && capture.level2ApiKeyEnvVar !== "OPENROUTER_API_KEY") {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["level2ApiKeyEnvVar"], message: "OpenRouter free requires OPENROUTER_API_KEY" });
+  }
 });
 
 const VerificationLevelSchema = z.enum(["NONE", "LOW", "MEDIUM", "HIGH"]);
@@ -90,15 +114,42 @@ export const CrawlSafetySchema = z.object({
   }),
 });
 
+export const SuccessCriterionInputSchema = z.object({
+  actionKey: z.string().trim().min(1),
+  expectedPath: z.string().trim().startsWith("/").optional(),
+  expectedVisibleTestId: z.string().trim().min(1).optional(),
+  expectedState: z.object({
+    testId: z.string().trim().min(1),
+    marker: z.enum(["selected:true", "selected:false", "expanded:true", "expanded:false",
+      "checked:true", "checked:false", "pressed:true", "pressed:false"]),
+  }).optional(),
+}).refine(
+  (criterion) => criterion.expectedPath !== undefined || criterion.expectedVisibleTestId !== undefined || criterion.expectedState !== undefined,
+  "Enter an expected path, visible test ID, or state marker.",
+);
+
 export const CrawlPresetInputSchema = z.object({
   id: z.string().min(1).optional(),
   name: z.string().min(1, "Configuration name is required").max(120),
   description: z.string().max(500).optional(),
   target: CrawlTargetSchema,
   auth: DashboardAuthSchema.optional(),
+  successCriteria: z.array(SuccessCriterionInputSchema).default([]),
   scope: CrawlScopeSchema,
   capture: CrawlCaptureSchema,
   safety: CrawlSafetySchema,
+}).superRefine((config, ctx) => {
+  const keys = new Set<string>();
+  for (const [index, criterion] of config.successCriteria.entries()) {
+    if (keys.has(criterion.actionKey)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["successCriteria", index, "actionKey"],
+        message: "Each action may have only one expected outcome.",
+      });
+    }
+    keys.add(criterion.actionKey);
+  }
 });
 
 export const CreateProjectSchema = z.object({
@@ -194,7 +245,8 @@ export const WorkerHeartbeatSchema = z.object({
 
 export const EnqueueWorkerJobSchema = z.object({
   projectId: z.string().min(1),
-  sessionId: z.string().optional(),
+  presetId: z.string().min(1),
+  confirmedElevated: z.boolean().default(false),
   requiredOs: z.enum(["darwin", "win32", "linux"]).optional(),
   requiredAdapter: AdapterKindSchema,
   requiredCapabilities: z.array(z.string().min(1)).default([]),

@@ -21,6 +21,7 @@ import { discoverWebSnapshot } from "../web/discovery.js";
 import { executeWebAction, resolveAndVerifyWebNode } from "../web/interaction.js";
 import { installNetworkGuard } from "../web/network-guard.js";
 import { WebSignalCollector } from "../web/signals.js";
+import { resolveScreenshotMasks } from "../web/screenshot-masks.js";
 import { getTauriSafetyProtections } from "./capabilities.js";
 import type {
   TauriEndpointValidation,
@@ -238,7 +239,7 @@ export const windowsTauriBridge: TauriPlatformBridge = {
           mkdirSync(evidenceRunDir, { recursive: true });
           const safeLabel = label.replace(/[^a-zA-Z0-9_-]/g, "_");
           const outPath = path.join(evidenceRunDir, `${safeLabel}.png`);
-          const maskLocators = (target.evidence?.screenshotMasks ?? []).map((s) => page.locator(s));
+          const { locators: maskLocators } = await resolveScreenshotMasks(page, target.evidence?.screenshotMasks);
           const buf = await page.screenshot({ mask: maskLocators });
           PNG.sync.read(buf);
           writeFileSync(outPath, buf);

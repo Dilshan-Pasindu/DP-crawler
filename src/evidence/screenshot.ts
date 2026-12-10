@@ -156,30 +156,35 @@ export class ScreenshotEngine {
     this.captureCounter++;
     const evidenceId = `screenshot_${this.config.runId}_${this.captureCounter.toString().padStart(4, "0")}`;
     const safeLabel = `${options.captureMode}_${options.actionId ?? "none"}_${Date.now()}`;
-    const filename = `${safeLabel}.${this.config.format}`;
-    const filePath = path.join(this.screenshotsDir, filename);
-
     // Prepare mask locators
     const maskLocators: Locator[] = [];
-    if (this.config.redactSensitiveRegions) {
-      for (const selector of [...REDACTION_SELECTORS, ...(this.config.maskSelectors ?? []), ...(options.maskSelectors ?? [])]) {
-        try {
-          const locator = page.locator(selector);
-          if ((await locator.count()) > 0) {
-            maskLocators.push(locator);
-          }
-        } catch {
-          // Ignore invalid selectors
+    const appliedMaskSelectors: string[] = [];
+    for (const selector of [...REDACTION_SELECTORS, ...(this.config.maskSelectors ?? []), ...(options.maskSelectors ?? [])]) {
+      try {
+        const valid = await page.evaluate<boolean>("(value) => CSS.supports(`selector(${value})`)", selector);
+        if (valid !== true) throw new Error("Invalid CSS selector");
+        const domCount = await page.evaluate<number>("(value) => document.querySelectorAll(value).length", selector);
+        const locator = page.locator(selector);
+        const locatorCount = await locator.count();
+        if (domCount !== locatorCount) throw new Error("Mask selector results disagree");
+        if (domCount > 0) {
+          maskLocators.push(locator);
+          appliedMaskSelectors.push(selector);
         }
+      } catch {
+        throw new Error(`Screenshot mask could not be resolved (${selector}); capture blocked.`);
       }
     }
+    const format = maskLocators.length > 0 ? "png" : this.config.format ?? "png";
+    const filename = `${safeLabel}.${format}`;
+    const filePath = path.join(this.screenshotsDir, filename);
 
     // Capture screenshot
     const screenshotOptions: ScreenshotOptions = {
       mask: maskLocators.length > 0 ? maskLocators : undefined,
       fullPage: options.forceFullPage ?? this.config.fullPage,
-      type: this.config.format,
-      quality: this.config.format === "jpeg" ? this.config.quality : undefined,
+      type: format,
+      quality: format === "jpeg" ? this.config.quality : undefined,
     };
 
     let pngBuffer: Buffer;
@@ -209,7 +214,7 @@ export class ScreenshotEngine {
     let finalBuffer = pngBuffer;
     let redactionApplied = maskLocators.length > 0;
 
-    if (this.config.redactSensitiveRegions && options.element?.bounds) {
+    if (options.element?.bounds) {
       // Could add text-based redaction here using OCR
       // For now, rely on Playwright's mask
     }
@@ -239,13 +244,13 @@ export class ScreenshotEngine {
       captureMode: options.captureMode,
       redactionApplied,
       redactionRegions: maskLocators.length > 0
-        ? [...REDACTION_SELECTORS, ...(this.config.maskSelectors ?? []), ...(options.maskSelectors ?? [])].map((s) => ({ selector: s, reason: "sensitive-content" }))
+        ? appliedMaskSelectors.map((s) => ({ selector: s, reason: "sensitive-content" }))
         : undefined,
       sha256,
       filePath,
       width,
       height,
-      format: this.config.format ?? "png",
+      format,
     };
   }
 

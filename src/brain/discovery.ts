@@ -87,11 +87,13 @@ export function mergeDiscovery(
 }
 
 /**
- * Computes a deterministic state fingerprint from location and discovered element keys.
+ * Computes a deterministic state fingerprint from location, controls, and closed-set UI state.
  */
 export function fingerprintState(location: string, nodes: readonly UniversalNode[]): string {
   const sortedKeys = nodes
-    .map((n) => `${n.key}:${n.enabled ? "1" : "0"}:${n.visible ? "1" : "0"}`)
+    .map((n) => `${n.key}:${n.enabled ? "1" : "0"}:${n.visible ? "1" : "0"}:${
+      [...(n.stateMarkers ?? [])].sort().join("|")
+    }:${[...n.supportedActions].sort().join("|")}`)
     .sort();
   return createHash("sha256")
     .update(`${location}|${sortedKeys.join(",")}`)

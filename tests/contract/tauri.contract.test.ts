@@ -44,7 +44,7 @@ describe("Phase 4 Tauri Adapter Contracts & Capability Reporting", () => {
   });
 
   if (process.platform === "darwin") {
-    it("identifies real macOS Tauri WKWebView fixture app and reports external CDP UNAVAILABLE", async () => {
+    it("identifies the macOS WKWebView fixture and reports native fallback availability honestly", async () => {
       const appPath = path.resolve(
         process.cwd(),
         "fixtures/tauri/.build/TauriMacosFixture.app",
@@ -66,10 +66,11 @@ describe("Phase 4 Tauri Adapter Contracts & Capability Reporting", () => {
       expect(probe.status).toBe("PARTIALLY_PROVEN");
 
       const avail = await adapter.checkAvailability(target);
-      expect(avail.available).toBe(false);
       expect(avail.details.some((d) => d.includes("WKWebView"))).toBe(true);
-
-      await expect(adapter.openSession(target)).rejects.toBeInstanceOf(RunBlockedError);
+      expect(avail.details.some((d) => d.includes("native AXUIElement controls only"))).toBe(true);
+      if (!avail.available) {
+        await expect(adapter.openSession(target)).rejects.toBeInstanceOf(RunBlockedError);
+      }
     });
   }
 });

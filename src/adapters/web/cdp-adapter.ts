@@ -16,12 +16,14 @@ import {
   type UIAction,
   type UniversalNode,
 } from "../../model/index.js";
+import { redactText } from "../../brain/redact.js";
 import type { ScreenshotEvidence } from "../../evidence/types.js";
 import { buildContextOptions, applySessionStorageReplay, assertSessionAuthenticated } from "./auth.js";
 import { discoverWebSnapshot } from "./discovery.js";
 import { executeWebAction, resolveAndVerifyWebNode } from "./interaction.js";
 import { evaluateHttpRequestSafety, installNetworkGuard } from "./network-guard.js";
 import { WebSignalCollector } from "./signals.js";
+import { resolveScreenshotMasks as resolvePageScreenshotMasks } from "./screenshot-masks.js";
 import {
   CDPBrowser,
   CDPBrowserContext,
@@ -132,6 +134,37 @@ export class CdpWebAdapter implements PlatformAdapter {
 
       const page = await context.newPage() as unknown as CDPPage;
       const signals = new WebSignalCollector(page, target);
+      const protocolEvents: Array<{ method: string; params: Record<string, unknown>; receivedAt: string }> = [];
+      let protocolTruncated = false;
+      const safeUrl = (value: unknown) => {
+        if (typeof value !== "string") return undefined;
+        try {
+          const url = new URL(value);
+          url.username = "";
+          url.password = "";
+          return redactText(url.href);
+        } catch { return redactText(value); }
+      };
+      for (const method of ["Network.requestWillBeSent", "Network.responseReceived", "Network.loadingFailed", "Page.frameNavigated"]) {
+        page.getSession().on(method, event => {
+          const raw = event.params as Record<string, unknown> | undefined;
+          if (!raw) return;
+          if (protocolEvents.length >= 5000) { protocolTruncated = true; return; }
+          const request = raw.request as Record<string, unknown> | undefined;
+          const response = raw.response as Record<string, unknown> | undefined;
+          const frame = raw.frame as Record<string, unknown> | undefined;
+          protocolEvents.push({ method, receivedAt: new Date().toISOString(), params: {
+            ...(typeof raw.requestId === "string" ? { requestId: raw.requestId } : {}),
+            ...(typeof raw.type === "string" ? { resourceType: raw.type } : {}),
+            ...(typeof request?.method === "string" ? { requestMethod: request.method } : {}),
+            ...(safeUrl(request?.url) ? { url: safeUrl(request?.url) } : {}),
+            ...(safeUrl(response?.url) ? { url: safeUrl(response?.url) } : {}),
+            ...(safeUrl(frame?.url) ? { url: safeUrl(frame?.url) } : {}),
+            ...(typeof response?.status === "number" ? { status: response.status } : {}),
+            ...(typeof raw.errorText === "string" ? { errorText: redactText(raw.errorText) } : {}),
+          } });
+        });
+      }
 
       // Register network & WebSocket guards BEFORE first navigation
       await installNetworkGuard(context, target, (sig) => signals.pushSignal(sig));
@@ -152,6 +185,9 @@ export class CdpWebAdapter implements PlatformAdapter {
         "evidence",
         target.evidence?.runId ?? sessionId,
       );
+      const resolveScreenshotMasks = async (additional: readonly string[] = []) => {
+        return resolvePageScreenshotMasks(page, [...(target.evidence?.screenshotMasks ?? []), ...additional]);
+      };
       const scrollLimitedLocations = new Set<string>();
       const activeContext = context;
 
@@ -165,6 +201,8 @@ export class CdpWebAdapter implements PlatformAdapter {
       >();
       let screencastActive = false;
       let lastFrameSentAt = 0;
+      let frameCaptureBusy = false;
+      let frameTask: Promise<void> | null = null;
 
       const startScreencastIfNeeded = async () => {
         if (screencastActive) return;
@@ -178,20 +216,22 @@ export class CdpWebAdapter implements PlatformAdapter {
               void cdpSess.send("Page.screencastFrameAck", { sessionId: frameSessionId }).catch(() => {});
             }
             const now = Date.now();
-            if (params?.data && liveFrameListeners.size > 0 && now - lastFrameSentAt >= 300) {
+            if (params?.data && liveFrameListeners.size > 0 && !frameCaptureBusy && now - lastFrameSentAt >= 300) {
               lastFrameSentAt = now;
-              const frameObj = {
-                data: params.data,
-                mimeType: "image/jpeg",
-                url: page.url(),
-              };
-              for (const fn of liveFrameListeners) {
-                try {
-                  fn(frameObj);
-                } catch {
-                  // isolate listener errors
+              frameCaptureBusy = true;
+              frameTask = (async () => {
+                // A raw screencast frame bypasses screenshot masking. Replace it with a masked
+                // viewport capture whenever sensitive elements are present; drop it on errors.
+                const { locators } = await resolveScreenshotMasks();
+                const frameObj = locators.length > 0
+                  ? { data: (await page.screenshot({ type: "png", mask: locators })).toString("base64"),
+                      mimeType: "image/png", url: page.url() }
+                  : { data: params.data!, mimeType: "image/jpeg", url: page.url() };
+                for (const fn of liveFrameListeners) {
+                  try { fn(frameObj); } catch { /* isolate listener errors */ }
                 }
-              }
+              })().catch(() => { /* Fail closed: never emit an unmasked frame. */ })
+                .finally(() => { frameCaptureBusy = false; frameTask = null; });
             }
           });
           await cdpSess.send("Page.startScreencast", {
@@ -245,6 +285,10 @@ export class CdpWebAdapter implements PlatformAdapter {
           return snap;
         },
 
+        async isSelectorVisible(selector: string): Promise<boolean> {
+          return page.locator(selector).isVisible();
+        },
+
         async resolveNode(node: UniversalNode): Promise<UniversalNode | null> {
           return resolveAndVerifyWebNode(page, node);
         },
@@ -296,7 +340,7 @@ export class CdpWebAdapter implements PlatformAdapter {
           mkdirSync(evidenceRunDir, { recursive: true });
           const safeLabel = label.replace(/[^a-zA-Z0-9_-]/g, "_");
           const outPath = path.join(evidenceRunDir, `${safeLabel}.png`);
-          const maskLocators = (target.evidence?.screenshotMasks ?? []).map((sel) => page.locator(sel));
+          const { locators: maskLocators } = await resolveScreenshotMasks();
           const pngBuffer = await page.screenshot({
             mask: maskLocators,
             fullPage: false,
@@ -324,42 +368,15 @@ export class CdpWebAdapter implements PlatformAdapter {
           (globalThis as any).__screenshotCounter = captureCounter + 1;
           const evidenceId = `screenshot_${options.targetId}_${(captureCounter + 1).toString().padStart(4, "0")}`;
           const safeLabel = `${options.captureMode}_${options.actionId ?? "none"}_${Date.now()}`;
-          const format = (target.evidence?.screenshotConfig?.format ?? "png") as "png" | "jpeg";
+          const requestedFormat = (target.evidence?.screenshotConfig?.format ?? "png") as "png" | "jpeg";
           const quality = target.evidence?.screenshotConfig?.quality ?? 85;
           const fullPage = target.evidence?.screenshotConfig?.fullPage ?? false;
           const elementRegion = target.evidence?.screenshotConfig?.elementRegion ?? true;
-          const redactSensitive = target.evidence?.screenshotConfig?.redactSensitiveRegions ?? true;
-
+          const { locators: maskLocators, selectors: appliedMaskSelectors } = await resolveScreenshotMasks(options.maskSelectors);
+          // The CDP mask implementation is pixel-based and uses PNG. Preserve privacy even when JPEG was requested.
+          const format = maskLocators.length > 0 ? "png" : requestedFormat;
           const filename = `${safeLabel}.${format}`;
           const filePath = path.join(evidenceRunDir, filename);
-
-          // Prepare mask locators
-          const maskLocators: any[] = [];
-          if (redactSensitive) {
-            const defaultSelectors = [
-              'input[type="password"]',
-              'input[type="credit-card"]',
-              '[data-sensitive="true"]',
-              '[autocomplete="cc-number"]',
-              '[autocomplete="cc-exp"]',
-              '[autocomplete="cc-csc"]',
-              '[name*="password" i]',
-              '[name*="secret" i]',
-              '[name*="token" i]',
-              '[name*="api" i]',
-            ];
-            const allSelectors = [...defaultSelectors, ...(target.evidence?.screenshotMasks ?? []), ...(options.maskSelectors ?? [])];
-            for (const selector of allSelectors) {
-              try {
-                const locator = page.locator(selector);
-                if ((await locator.count()) > 0) {
-                  maskLocators.push(locator);
-                }
-              } catch {
-                // Ignore invalid selectors
-              }
-            }
-          }
 
           // Capture screenshot
           const screenshotOptions: any = {
@@ -413,7 +430,7 @@ export class CdpWebAdapter implements PlatformAdapter {
           const viewport = page.viewportSize() ?? undefined;
 
           const redactionRegions = maskLocators.length > 0
-            ? [...(target.evidence?.screenshotMasks ?? []), ...(options.maskSelectors ?? [])].map((s) => ({ selector: s, reason: "sensitive-content" }))
+            ? appliedMaskSelectors.map((s) => ({ selector: s, reason: "sensitive-content" }))
             : undefined;
 
           // Safely extract origin from URL
@@ -464,6 +481,11 @@ export class CdpWebAdapter implements PlatformAdapter {
           }
         },
 
+        drainProtocolEvents() {
+          const events = protocolEvents.splice(0);
+          return { events, truncated: protocolTruncated };
+        },
+
         async collectDiagnostics(options: CollectDiagnosticsOptions): Promise<SessionDiagnostics> {
           let tracePath: string | undefined;
           if (tracingActive) {
@@ -500,6 +522,7 @@ export class CdpWebAdapter implements PlatformAdapter {
             screencastActive = false;
             await page.getSession().send("Page.stopScreencast").catch(() => {});
           }
+          await frameTask;
           liveFrameListeners.clear();
           if (tracingActive) {
             tracingActive = false;

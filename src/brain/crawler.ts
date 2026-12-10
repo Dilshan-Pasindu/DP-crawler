@@ -29,14 +29,17 @@ import {
 } from "../model/index.js";
 import { buildFindingId, compareWithBaseline, type BaselineFile } from "./baseline.js";
 import { correlateSignals } from "./correlation.js";
+import { analysisFindingToFinding, consolidateFindings } from "./diagnosis.js";
 import { CoverageTracker } from "./coverage.js";
 import { fingerprintState } from "./discovery.js";
 import { ExplorationQueue } from "./exploration-queue.js";
+import { evaluateExpectedOutcome, withExpectedOutcome } from "./expected-outcome.js";
 import { flattenNodes } from "./identity.js";
 import { classifyOutcome, mergeAttemptOutcomes } from "./outcome.js";
-import { redactCrawlReport, redactErrorRecord, redactText } from "./redact.js";
+import { redactCrawlReport, redactErrorRecord, redactEvidenceValue, redactText } from "./redact.js";
 import { executeWithRetry, safeRestoreState } from "./replay.js";
 import { evaluateSafety, evaluateSafetyCoverage } from "./safety.js";
+import { compareInitialVisualBaseline } from "./visual-baseline.js";
 import { EvidenceStore, type EvidenceStoreConfig } from "../evidence/store.js";
 import { runLevel1Analysis, type AnalysisEngineConfig } from "./analysis/level1/index.js";
 import type { NormalizedEvent, ActionContext, ConsoleMessageEvidence, ExceptionEvidence, NetworkRequestEvidence, ScreenshotEvidence } from "../evidence/types.js";
@@ -46,6 +49,7 @@ export const TOOL_VERSION = "0.1.0";
 
 export interface CrawlLimits {
   readonly maxDepth: number;
+  readonly maxPages?: number;
   readonly maxInteractions: number;
   readonly maxRunMinutes: number;
   readonly maxElementRetries: number;
@@ -378,7 +382,9 @@ function buildFindingFromOutcome(params: {
   const hasCrash = params.observation.signals.some((s) => s.kind === "process-crash");
   const category: FindingCategory = hasCrash ? "process-crash" : meta.category;
   const severity: FindingSeverity = hasCrash ? "CRITICAL" : meta.severity;
-  const errorClassification = firstError?.category ?? params.outcome;
+  const errorClassification = firstError
+    ? `${firstError.source}:${firstError.category}`
+    : params.outcome;
   const errorSummary =
     firstError?.message ?? params.reason ?? `Element interaction classified as ${params.outcome}`;
 
@@ -465,6 +471,7 @@ interface HandleGatedElementParams {
   readonly depth: number;
   readonly clock: CrawlClock;
   readonly evidenceStore: EvidenceStore;
+  readonly registerSensitiveValues: (values: readonly string[]) => void;
   readonly emitEvent: (event: DashboardCrawlEvent) => void;
   readonly options: CrawlOptions;
   readonly idCounter: () => number;
@@ -533,6 +540,7 @@ async function handleGatedElement(params: HandleGatedElementParams): Promise<Han
     }
 
     if (response.submitted) {
+      params.registerSensitiveValues(Object.values(response.values));
       emitEvent({
         type: "input.responded",
         level: "info",
@@ -744,6 +752,16 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
     redactSensitiveData: true,
   });
   await evidenceStore.initialize();
+  const knownSecrets = new Set<string>();
+  let inputValuesSubmitted = false;
+  const registerSensitiveValues = (values: readonly string[]) => {
+    evidenceStore.registerSensitiveValues(values);
+    for (const value of values) if (value.length >= 3) knownSecrets.add(value);
+    if (!inputValuesSubmitted && values.some((value) => value.length > 0)) {
+      inputValuesSubmitted = true;
+      limitations.push("Screenshots suppressed after interactive input because submitted values may appear outside maskable controls");
+    }
+  };
 
   let session: AdapterSession | null = null;
   const coverage = new CoverageTracker();
@@ -757,6 +775,25 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
   // Track action contexts for analysis
   const actionContexts: ActionContext[] = [];
   const normalizedEvents: NormalizedEvent[] = [];
+  const recordActionSignals = async (actionId: string, observation: InteractionObservation): Promise<void> => {
+    for (const signal of observation.signals) {
+      const diagnosticId = nextId("signal");
+      const event: NormalizedEvent = {
+        diagnosticId, runId, targetId: options.target.id, actionId,
+        timestamp: clock.isoNow(), monotonicTimestamp: clock.nowMs(),
+        category: signal.kind === "network-blocked" ? "network" : signal.kind === "navigation" || signal.kind === "url-change" ? "navigation" : "dom",
+        severity: signal.kind === "network-blocked" ? "warning" : "info",
+        source: signal.kind === "network-blocked" ? "safety-policy-blocked" : "application",
+        summary: signal.detail,
+        rawEvidenceId: diagnosticId,
+      };
+      normalizedEvents.push(event);
+      await evidenceStore.writeNormalizedEvent(event);
+      await evidenceStore.writeCorrelation({ correlationId: nextId("correlation"), runId,
+        actionId, diagnosticId, reason: "explicit", confidence: "high",
+        description: "Signal returned by the action execution and attributed to this action" });
+    }
+  };
   const consoleMessages: ConsoleMessageEvidence[] = [];
   const exceptions: ExceptionEvidence[] = [];
   const networkRequests: NetworkRequestEvidence[] = [];
@@ -775,7 +812,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
 
   const emitEvent = (event: DashboardCrawlEvent) => {
     try {
-      options.onDashboardEvent?.(event);
+      options.onDashboardEvent?.(redactEvidenceValue(event, [...knownSecrets]) as DashboardCrawlEvent);
     } catch {
       // Never allow dashboard telemetry callbacks to abort or crash a crawl
     }
@@ -832,8 +869,18 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
 
     adapterInfo = session.adapterInfo;
     const activeSession = session;
+    if (options.target.evidence?.screenshots !== false && !activeSession.adapterInfo.capabilities.screenshots) {
+      limitations.push(`Screenshots unsupported by adapter "${activeSession.adapterInfo.kind}"; sensitive-region masking is not verified`);
+    }
+    const liveFramesCaptureDisabled = options.target.evidence?.screenshots === false;
+    const liveFramesMasked = (options.target.evidence?.screenshotMasks?.length ?? 0) > 0;
+    const liveFramesNeedInputProtection = activeSession.inputProvider !== undefined;
+    if (liveFramesCaptureDisabled) limitations.push("Live browser frames suppressed because screenshot capture is disabled");
+    if (liveFramesMasked) limitations.push("Live browser frames suppressed because screenshot masks cannot be applied to the volatile stream");
+    if (liveFramesNeedInputProtection) limitations.push("Live browser frames suppressed for interactive input sessions because volatile pixels cannot be redacted safely");
     const unsubscribeLiveFrames =
-      typeof activeSession.subscribeLiveFrames === "function"
+      options.onDashboardEvent !== undefined && !liveFramesCaptureDisabled && !liveFramesMasked &&
+      !liveFramesNeedInputProtection && typeof activeSession.subscribeLiveFrames === "function"
         ? activeSession.subscribeLiveFrames((frame) => {
             emitEvent({
               type: "browser.frame",
@@ -868,6 +915,29 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
         maxDepth: options.limits.maxDepth,
         maxRediscoveryPerState: options.limits.maxRediscoveryPerState,
       });
+      const seenPageLocations = new Set<string>();
+
+      const markUnexploredControls = (nodes: readonly UniversalNode[], reason: string): number => {
+        let count = 0;
+        for (const node of nodes) {
+          if (!node.interactive || coverage.wasDiscovered(node.key)) continue;
+          const record: ElementOutcomeRecord = {
+            elementKey: node.key,
+            name: node.name,
+            role: node.role,
+            context: node.context,
+            identityConfidence: node.identityConfidence,
+            action: selectPrimaryAction(node),
+            outcome: "NOT_TESTED",
+            reason,
+            observation: emptyObservation(reason),
+          };
+          outcomes.push(record);
+          coverage.recordOutcome(record);
+          count += 1;
+        }
+        return count;
+      };
 
       const enqueueSnapshot = (
         snapshotNodes: readonly UniversalNode[],
@@ -878,7 +948,6 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
       ): { enqueuedAny: boolean; fingerprint: string } => {
         const flat = flattenNodes(snapshotNodes);
         const fingerprint = fingerprintState(location, flat);
-        const withinRediscoveryLimit = queue.recordStateDiscovery(fingerprint);
         if (!graphNodes.has(fingerprint)) {
           graphNodes.set(fingerprint, {
             id: fingerprint,
@@ -895,6 +964,26 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
             message: `Graph node recorded for ${location}`,
             payload: { nodes: [...graphNodes.values()], edges: graphEdges },
           });
+        }
+        if (!seenPageLocations.has(location) && seenPageLocations.size >= (options.limits.maxPages ?? Number.POSITIVE_INFINITY)) {
+          const reason = `Exploration incomplete: maxPages limit (${options.limits.maxPages}) reached`;
+          markUnexploredControls(flat, reason);
+          coverage.recordDiscovered(flat.map((node) => node.key), depth, isRediscovery);
+          limitations.push(reason);
+          completionStatus = "LIMIT_REACHED";
+          completionReason ??= reason;
+          return { enqueuedAny: false, fingerprint };
+        }
+        seenPageLocations.add(location);
+        const withinRediscoveryLimit = queue.recordStateDiscovery(fingerprint);
+        if (!withinRediscoveryLimit) {
+          const reason = `maxRediscoveryPerState guard (${options.limits.maxRediscoveryPerState}) stopped repeated discovery of an unchanged state`;
+          const prunedCount = markUnexploredControls(flat, reason);
+          limitations.push(reason);
+          if (prunedCount > 0) {
+            completionStatus = "LIMIT_REACHED";
+            completionReason ??= reason;
+          }
         }
         coverage.recordDiscovered(
           flat.map((n) => n.key),
@@ -968,18 +1057,113 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
         coverage.markScrollLimitReached();
         limitations.push("Exploration incomplete: scroll limit reached during discovery");
       }
-      enqueueSnapshot(initialSnapshot.nodes, initialSnapshot.location, 0, [initialSnapshot.location], false);
+      const initialState = enqueueSnapshot(initialSnapshot.nodes, initialSnapshot.location, 0, [initialSnapshot.location], false);
+      let activeStateFingerprint: string | undefined = initialState.fingerprint;
+      let expectedTargetOrigin: string | undefined;
+      try {
+        const entryUrl = new URL(options.target.entryPoint);
+        if (entryUrl.protocol === "http:" || entryUrl.protocol === "https:") {
+          expectedTargetOrigin = entryUrl.origin;
+        }
+      } catch {
+        // Native targets have no browser origin to compare.
+      }
+      const verifyExpectedResult = async (
+        node: UniversalNode,
+        observation: InteractionObservation,
+        outcome: Outcome,
+        knownSnapshot?: StateSnapshot,
+      ): Promise<{ observation: InteractionObservation; snapshot?: StateSnapshot }> => {
+        const criterion = options.target.successCriteria?.find((entry) => entry.actionKey === node.key);
+        if (criterion === undefined) {
+          return { observation: withExpectedOutcome(observation, evaluateExpectedOutcome(undefined)) };
+        }
+        if (!criterion.expectedPath && !criterion.expectedVisibleTestId && !criterion.expectedState) {
+          return { observation: withExpectedOutcome(observation, evaluateExpectedOutcome(criterion)) };
+        }
+        if (outcome !== "PASS" || !observation.interactionSucceeded) {
+          return {
+            observation: withExpectedOutcome(
+              observation,
+              evaluateExpectedOutcome(criterion, undefined, "Action did not pass; expected state was not checked"),
+            ),
+          };
+        }
+        try {
+          let snapshot = knownSnapshot ?? await activeSession.discover();
+          let verification = evaluateExpectedOutcome(criterion, snapshot, undefined, expectedTargetOrigin);
+          const deadline = Date.now() + 2_000;
+          while (
+            verification.status !== "VERIFIED" &&
+            Date.now() < deadline &&
+            !options.abortSignal?.aborted
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            snapshot = await activeSession.discover();
+            verification = evaluateExpectedOutcome(criterion, snapshot, undefined, expectedTargetOrigin);
+          }
+          return {
+            observation: withExpectedOutcome(observation, verification),
+            snapshot,
+          };
+        } catch {
+          return {
+            observation: withExpectedOutcome(
+              observation,
+              evaluateExpectedOutcome(criterion, undefined, "Post-action discovery failed"),
+            ),
+          };
+        }
+      };
 
+      const visualBaselinePath = options.target.evidence?.visualBaselinePath;
+      let initialScreenshotCaptured = false;
       // Capture initial screenshot if enhanced screenshots available
-      if (hasEnhancedScreenshots && options.target.evidence?.screenshotConfig?.initial !== false) {
+      if (hasEnhancedScreenshots && !inputValuesSubmitted && options.target.evidence?.screenshotConfig?.initial !== false) {
         const screenshot = await activeSession.captureScreenshotEvidence!({
           targetId: options.target.id,
           captureMode: "initial",
           url: initialSnapshot.location,
         });
         if (screenshot) {
+          initialScreenshotCaptured = true;
           await evidenceStore.recordScreenshot(screenshot);
           evidenceRefs.add(screenshot.filePath);
+          if (visualBaselinePath) {
+            const comparison = await compareInitialVisualBaseline({
+              baselinePath: visualBaselinePath,
+              screenshot,
+              outputDir: options.target.evidence?.outputDir ?? "reports",
+              runId,
+            });
+            if (comparison.status === "unsupported") {
+              limitations.push(comparison.reason);
+            } else {
+              evidenceRefs.add(comparison.evidencePath);
+              if (comparison.diff.changed) {
+                const signature = {
+                  category: "visual-regression" as const,
+                  elementKey: "initial-page",
+                  targetId: options.target.id,
+                  pageContext: initialSnapshot.location,
+                  errorClassification: "visual-difference",
+                  normalizedErrorMessage: "Initial page differs from configured visual baseline",
+                  interactionContext: "initial screenshot",
+                };
+                findings.push({
+                  id: buildFindingId(signature), category: "visual-regression", severity: "MEDIUM",
+                  status: "NEW", targetId: options.target.id, elementKey: "initial-page",
+                  elementName: "Initial page", elementRole: "page", identityConfidence: "MEDIUM",
+                  outcome: "FAIL", reproductionPath: [initialSnapshot.location],
+                  errorSummary: `Initial screenshot differs from baseline in ${comparison.diff.changedPixels} of ${comparison.diff.totalPixels} pixels (${(comparison.diff.changedRatio * 100).toFixed(2)}%).`,
+                  attributionConfidence: "LOW", confirmed: false,
+                  evidenceRef: comparison.evidencePath,
+                  limitations: ["Pixel difference is observed; human review is needed to determine whether it is a regression."],
+                  signature,
+                });
+              }
+            }
+          }
           emitEvent({
             type: "screenshot.captured",
             level: "info",
@@ -988,6 +1172,9 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
             payload: { evidenceId: screenshot.evidenceId, url: screenshot.url, captureMode: screenshot.captureMode },
           });
         }
+      }
+      if (visualBaselinePath && !initialScreenshotCaptured) {
+        limitations.push("Visual baseline comparison unsupported: the initial screenshot was not captured.");
       }
 
       let interactionsUsed = 0;
@@ -1011,6 +1198,64 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
 
         const item = queue.dequeue();
         if (item === undefined) break;
+
+        // A queued action belongs to the state in which it was discovered. Restore
+        // only reproducible URL/baseline states; never replay UI transitions to
+        // manufacture a dialog or menu state.
+        if (!item.node.gated && activeStateFingerprint !== item.stateFingerprint) {
+          let current = await activeSession.discover();
+          let currentNodes = flattenNodes(current.nodes);
+          let currentFingerprint = fingerprintState(current.location, currentNodes);
+          const isControlActive = (nodes: readonly UniversalNode[]): boolean =>
+            nodes.some((node) => node.key === item.node.key && node.visible && node.enabled && node.interactive);
+          activeStateFingerprint = currentFingerprint;
+          let recoveryFailure: string | undefined;
+          if (currentFingerprint !== item.stateFingerprint && !isControlActive(currentNodes)) {
+            if (item.stateFingerprint === initialState.fingerprint && activeSession.adapterInfo.capabilities.stateRestore) {
+              const restored = await safeRestoreState(activeSession);
+              if (restored.ok) {
+                current = await activeSession.discover();
+                currentNodes = flattenNodes(current.nodes);
+                currentFingerprint = fingerprintState(current.location, currentNodes);
+              } else {
+                recoveryFailure = `Adapter state restore failed: ${restored.reason ?? "unknown reason"}`;
+              }
+            }
+            if (currentFingerprint !== item.stateFingerprint && !isControlActive(currentNodes) && item.location && activeSession.navigate) {
+              try {
+                const destination = new URL(item.location);
+                const entry = new URL(options.target.entryPoint);
+                if (destination.origin === entry.origin || options.target.allowedOrigins.includes(destination.origin)) {
+                  await activeSession.navigate(item.location);
+                  current = await activeSession.discover();
+                  currentNodes = flattenNodes(current.nodes);
+                  currentFingerprint = fingerprintState(current.location, currentNodes);
+                }
+              } catch (error) {
+                recoveryFailure = `Allowed URL recovery failed: ${error instanceof Error ? error.message : String(error)}`;
+              }
+            }
+          }
+          if (currentFingerprint !== item.stateFingerprint && !isControlActive(currentNodes)) {
+            const reason = recoveryFailure ?? "Discovered UI state is no longer active and cannot be restored safely";
+            if (recoveryFailure) limitations.push(`Exploration incomplete: ${recoveryFailure}`);
+            const rec: ElementOutcomeRecord = {
+              elementKey: item.node.key,
+              name: item.node.name,
+              role: item.node.role,
+              context: item.node.context,
+              identityConfidence: item.node.identityConfidence,
+              action: item.action,
+              outcome: recoveryFailure ? "RESTORE_FAILED" : "NOT_TESTED",
+              reason,
+              observation: emptyObservation(reason),
+            };
+            outcomes.push(rec);
+            coverage.recordOutcome(rec);
+            continue;
+          }
+          activeStateFingerprint = currentFingerprint;
+        }
 
         emitEvent({
           type: "interaction.started",
@@ -1115,6 +1360,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
             depth: item.depth,
             clock,
             evidenceStore,
+            registerSensitiveValues,
             emitEvent,
             options,
             idCounter: () => idCounter++,
@@ -1176,7 +1422,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
             actionParams: { type: item.action.type, redactedFields: redactedMap },
             startedAt: clock.isoNow(),
             urlBefore: item.node.context,
-            dispatchState: "dispatched",
+            dispatchState: "uncertain",
           };
           actionContexts.push(actionContext);
           await evidenceStore.writeActionContext(actionContext);
@@ -1290,6 +1536,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
                 maxRetries: options.limits.maxElementRetries,
               });
               gatedObservation = correlateSignals(submitNode.key, submitRes.execution);
+              await recordActionSignals(actionId, gatedObservation);
               for (const err of gatedObservation.attributedErrors) {
                 allErrors.push(redactErrorRecord(err));
               }
@@ -1308,6 +1555,40 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
                 });
               }
               testedOrFailedKeys.add(submitNode.key);
+            }
+          }
+
+          const isAuthGate = item.node.gateType === "login" || item.node.gateType === "otp";
+          const verifiedGated = await verifyExpectedResult(item.node, gatedObservation, gatedOutcome);
+          gatedObservation = verifiedGated.observation;
+          if (isAuthGate) {
+            const selector = options.target.auth?.expectedAuthenticatedSelector;
+            if (gatedOutcome === "PASS" && selector) {
+              try {
+                if (activeSession.isSelectorVisible === undefined) {
+                  gatedObservation = withExpectedOutcome(gatedObservation, {
+                    status: "NOT_VERIFIED", reason: "Adapter cannot verify the authenticated selector",
+                  });
+                } else if (await activeSession.isSelectorVisible(selector)) {
+                  if (gatedObservation.expectedOutcome?.status === "NOT_CONFIGURED") {
+                    gatedObservation = withExpectedOutcome(gatedObservation, {
+                      status: "VERIFIED", reason: "Expected authenticated selector is visible",
+                    });
+                  }
+                } else {
+                  gatedObservation = withExpectedOutcome(gatedObservation, {
+                    status: "NOT_VERIFIED", reason: "Expected authenticated selector is not visible",
+                  });
+                }
+              } catch {
+                gatedObservation = withExpectedOutcome(gatedObservation, {
+                  status: "NOT_VERIFIED", reason: "Authenticated selector check failed",
+                });
+              }
+            } else if (gatedObservation.expectedOutcome?.status === "NOT_CONFIGURED") {
+              gatedObservation = withExpectedOutcome(gatedObservation, {
+                status: "NOT_VERIFIED", reason: "No authenticated-state check is configured",
+              });
             }
           }
 
@@ -1345,12 +1626,11 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
             findings.push(maybeFinding);
           }
 
-          const isAuthGate = item.node.gateType === "login" || item.node.gateType === "otp";
           if (
             (gatedObservation.changeDetected || (isAuthGate && gatedOutcome === "PASS")) &&
             (item.depth < options.limits.maxDepth || (isAuthGate && options.limits.maxDepth > 0))
           ) {
-            const nextSnapshot = await activeSession.discover();
+            const nextSnapshot = verifiedGated.snapshot ?? await activeSession.discover();
             const unlockedDepth =
               isAuthGate && nextSnapshot.location !== currentSnapshot.location
                 ? 0
@@ -1362,6 +1642,10 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
               [...item.path, `input:${item.node.name || item.node.role}`],
               true,
             );
+            activeStateFingerprint = rediscovered.fingerprint;
+            if (rediscovered.enqueuedAny) {
+              queue.prioritizeState(rediscovered.fingerprint);
+            }
             const edgeKey = `${item.stateFingerprint}|${rediscovered.fingerprint}|${item.node.key}`;
             if (!graphEdgeKeys.has(edgeKey)) {
               graphEdgeKeys.add(edgeKey);
@@ -1384,7 +1668,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
             }
           }
 
-          if (hasEnhancedScreenshots && options.target.evidence?.screenshotConfig?.afterAction !== false) {
+          if (hasEnhancedScreenshots && !inputValuesSubmitted && options.target.evidence?.screenshotConfig?.afterAction !== false) {
             const screenshot = await activeSession.captureScreenshotEvidence!({
               actionId,
               targetId: options.target.id,
@@ -1404,6 +1688,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
             }
           }
 
+          activeStateFingerprint = undefined;
           emitEvent({
             type: "interaction.completed",
             level: "info",
@@ -1416,6 +1701,9 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
               url: item.node.context,
             },
           });
+          const completedInputAction: ActionContext = { ...actionContext, dispatchState: "dispatched", dispatchedAt: clock.isoNow() };
+          actionContexts[actionContexts.length - 1] = completedInputAction;
+          await evidenceStore.writeActionContext(completedInputAction);
           continue;
         }
 
@@ -1466,7 +1754,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
         await evidenceStore.writeActionContext(actionContext);
 
         // Capture before-action screenshot
-        if (hasEnhancedScreenshots && options.target.evidence?.screenshotConfig?.beforeAction !== false) {
+        if (hasEnhancedScreenshots && !inputValuesSubmitted && options.target.evidence?.screenshotConfig?.beforeAction !== false) {
           const screenshot = await activeSession.captureScreenshotEvidence!({
             actionId,
             targetId: options.target.id,
@@ -1490,6 +1778,9 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
 
         // Handle form filling: if action is fillForm, execute multi-step form fill + submit
         if (item.action.type === "fillForm") {
+          const dispatchingFormAction: ActionContext = { ...actionContext, dispatchState: "uncertain", dispatchedAt: clock.isoNow() };
+          actionContexts[actionContexts.length - 1] = dispatchingFormAction;
+          await evidenceStore.writeActionContext(dispatchingFormAction);
           // Navigate to the form's page URL before re-discovering (may have navigated away since enqueued)
           const formPageUrl = item.node.context.split('#')[0] ?? item.node.context; // Remove fragment (e.g., "#form")
           const baseUrl = options.target.entryPoint;
@@ -1609,22 +1900,27 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
               submitEvidenceRef = submitRetryResult.execution.evidenceRef;
             }
           } else if (formFillSuccess && !formMetadata.submitButtonKey) {
-            // No submit button found, but all fields filled successfully
-            // Consider this a PASS for form fill (partial form interaction)
-            submitOutcome = "PASS";
+            // Filling fields is observable, but no submission was attempted.
+            submitOutcome = "NOT_TESTED";
             submitObservation = {
               interactionAttempted: true,
               interactionSucceeded: true,
               interactionDetected: true,
               changeDetected: true,
               changeCorrelated: true,
-              expectedBehaviourVerified: true,
+              expectedBehaviourVerified: false,
               attributedErrors: [],
               attributionConfidence: "MEDIUM",
               signals: [],
-              reason: "Form fields filled successfully (no submit button found)",
+              reason: "Form fields filled; no submit button was found",
             };
           }
+
+          const verifiedForm = await verifyExpectedResult(item.node, submitObservation, submitOutcome);
+          submitObservation = verifiedForm.observation;
+          const formReason = submitOutcome === "NOT_TESTED" && !formMetadata.submitButtonKey
+            ? "Form fields filled; submission was not attempted because no submit button was found"
+            : submitOutcome !== "PASS" ? "Form submission did not succeed" : undefined;
 
           // Record form fill outcome
           const rec: ElementOutcomeRecord = {
@@ -1635,7 +1931,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
             identityConfidence: item.node.identityConfidence,
             action: item.action,
             outcome: submitOutcome,
-            ...(submitOutcome !== "PASS" ? { reason: "Form submission did not succeed" } : {}),
+            ...(formReason !== undefined ? { reason: formReason } : {}),
             observation: submitObservation,
             ...(submitEvidenceRef !== undefined ? { evidenceRef: submitEvidenceRef } : {}),
           };
@@ -1644,7 +1940,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
 
           // Re-discover after form submission (SPA navigation)
           if (submitOutcome === "PASS") {
-            const nextSnapshot = await activeSession.discover();
+            const nextSnapshot = verifiedForm.snapshot ?? await activeSession.discover();
             const revealedNewQueueItems = enqueueSnapshot(
               nextSnapshot.nodes,
               nextSnapshot.location,
@@ -1660,7 +1956,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
             action: item.action,
             path: item.path,
             outcome: submitOutcome,
-            reason: submitOutcome !== "PASS" ? "Form submission did not succeed" : undefined,
+            reason: formReason,
             observation: submitObservation,
             confirmed: false,
             evidenceRef: submitEvidenceRef,
@@ -1671,10 +1967,23 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
           }
 
           // Continue to next iteration
+          const completedFormAction: ActionContext = { ...actionContext, dispatchState: "dispatched", dispatchedAt: clock.isoNow() };
+          actionContexts[actionContexts.length - 1] = completedFormAction;
+          await evidenceStore.writeActionContext(completedFormAction);
           continue;
         }
 
         // If we had normal non-gated action
+        // Persist intent before calling the adapter. A crash during the call
+        // leaves an uncertain action that must never be replayed blindly.
+        const dispatchingActionContext: ActionContext = {
+          ...actionContext,
+          dispatchState: "uncertain",
+          dispatchedAt: clock.isoNow(),
+        };
+        const dispatchingIndex = actionContexts.findIndex((a) => a.actionId === actionId);
+        if (dispatchingIndex >= 0) actionContexts[dispatchingIndex] = dispatchingActionContext;
+        await evidenceStore.writeActionContext(dispatchingActionContext);
         const retryResult = await executeWithRetry({
           session: activeSession,
           node: item.node,
@@ -1693,7 +2002,8 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
         if (idx >= 0) actionContexts[idx] = updatedActionContext;
         await evidenceStore.writeActionContext(updatedActionContext);
 
-        const observation = correlateSignals(item.node.key, retryResult.execution);
+        let observation = correlateSignals(item.node.key, retryResult.execution);
+        await recordActionSignals(actionId, observation);
         for (const err of observation.attributedErrors) {
           allErrors.push(redactErrorRecord(err));
         }
@@ -1704,7 +2014,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
         if (
           (classified.outcome === "FAIL" || classified.outcome === "OBSCURED") &&
           evidenceRef === undefined &&
-          activeSession.adapterInfo.capabilities.screenshots
+          activeSession.adapterInfo.capabilities.screenshots && !inputValuesSubmitted
         ) {
           // Use enhanced screenshot on error if available
           if (hasEnhancedScreenshots && options.target.evidence?.screenshotConfig?.onError !== false) {
@@ -1765,6 +2075,9 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
           }
         }
 
+        const expectedResult = await verifyExpectedResult(item.node, observation, classified.outcome);
+        observation = expectedResult.observation;
+
         const rec: ElementOutcomeRecord = {
           elementKey: item.node.key,
           name: item.node.name,
@@ -1800,7 +2113,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
         }
 
         // Capture after-action screenshot
-        if (hasEnhancedScreenshots && options.target.evidence?.screenshotConfig?.afterAction !== false) {
+        if (hasEnhancedScreenshots && !inputValuesSubmitted && options.target.evidence?.screenshotConfig?.afterAction !== false) {
           const screenshot = await activeSession.captureScreenshotEvidence!({
             actionId,
             targetId: options.target.id,
@@ -1823,7 +2136,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
         // Rediscover if meaningful state/navigation reaction occurred
         let revealedNewQueueItems = false;
         if (observation.changeDetected && item.depth < options.limits.maxDepth) {
-          const nextSnapshot = await activeSession.discover();
+          const nextSnapshot = expectedResult.snapshot ?? await activeSession.discover();
           if (nextSnapshot.scrollLimitReached === true) {
             coverage.markScrollLimitReached();
             limitations.push("Exploration incomplete: scroll limit reached during rediscovery");
@@ -1835,7 +2148,11 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
             [...item.path, `${item.node.role}:${item.node.name}`],
             true,
           );
+          activeStateFingerprint = rediscovered.fingerprint;
           revealedNewQueueItems = rediscovered.enqueuedAny;
+          if (revealedNewQueueItems) {
+            queue.prioritizeState(rediscovered.fingerprint);
+          }
           const edgeKey = `${item.stateFingerprint}|${rediscovered.fingerprint}|${item.node.key}`;
           if (!graphEdgeKeys.has(edgeKey)) {
             graphEdgeKeys.add(edgeKey);
@@ -1858,6 +2175,24 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
           }
         }
 
+        if (observation.changeDetected && item.depth >= options.limits.maxDepth) {
+          const nextSnapshot = expectedResult.snapshot ?? await activeSession.discover();
+          const flat = flattenNodes(nextSnapshot.nodes);
+          const reason = `Exploration incomplete: maxDepth limit (${options.limits.maxDepth}) reached`;
+          const prunedCount = markUnexploredControls(flat, reason);
+          coverage.recordDiscovered(flat.map((node) => node.key), item.depth + 1, true);
+          if (nextSnapshot.scrollLimitReached === true) {
+            coverage.markScrollLimitReached();
+            limitations.push("Exploration incomplete: scroll limit reached during depth-limited discovery");
+          }
+          if (prunedCount > 0) {
+            limitations.push(reason);
+            completionStatus = "LIMIT_REACHED";
+            completionReason ??= reason;
+          }
+          activeStateFingerprint = undefined;
+        }
+
         // Restore state between interactions only when not immediately exploring newly revealed child items
         if (
           observation.changeDetected &&
@@ -1865,6 +2200,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
           activeSession.adapterInfo.capabilities.stateRestore
         ) {
           const restored = await safeRestoreState(activeSession);
+          activeStateFingerprint = undefined;
           if (!restored.ok) {
             const restoreObs = emptyObservation(restored.reason ?? "State restore failed");
             const restoreRec: ElementOutcomeRecord = {
@@ -1957,6 +2293,18 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
       }
     }
 
+    for (const criterion of options.target.successCriteria ?? []) {
+      const evaluated = outcomes.some(
+        (record) => record.elementKey === criterion.actionKey &&
+          record.observation.expectedOutcome !== undefined,
+      );
+      if (!evaluated) {
+        limitations.push(
+          `Expected outcome for action ${criterion.actionKey} was not evaluated because the action was not completed`,
+        );
+      }
+    }
+
     unsubscribeLiveFrames?.();
 
     const hasFailures = outcomes.some((o) => o.outcome === "FAIL" || o.outcome === "RESTORE_FAILED");
@@ -1994,13 +2342,16 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
         };
         consoleMessages.push(msg);
         await evidenceStore.writeConsoleMessage(msg);
+        const event: NormalizedEvent = { diagnosticId: msg.messageId, runId, targetId: options.target.id,
+          timestamp: msg.timestamp, monotonicTimestamp: msg.monotonicTimestamp, category: "console",
+          severity: msg.type === "error" ? "error" : msg.type === "warning" ? "warning" : "info",
+          source: "application", summary: msg.text, rawEvidenceId: msg.messageId };
+        normalizedEvents.push(event);
+        await evidenceStore.writeNormalizedEvent(event);
       }
 
       // Convert network logs to NetworkRequestEvidence
       for (const entry of diagnostics.network) {
-        if (entry.blockedBySafetyGuard) {
-          continue;
-        }
         if (entry.status === 404 && entry.url.endsWith("/favicon.ico")) {
           continue;
         }
@@ -2030,15 +2381,23 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
             monotonicTimestamp: clock.nowMs(),
           };
         }
-        if (!entry.ok && entry.failedReason) {
+        if (entry.blockedBySafetyGuard || (!entry.ok && entry.failedReason)) {
           net.failure = {
-            errorText: entry.failedReason,
-            classification: "unknown",
+            errorText: entry.failedReason ?? "Blocked by crawler safety policy",
+            classification: entry.blockedBySafetyGuard ? "blocked-by-policy" : "unknown",
             canceled: false,
           };
         }
         networkRequests.push(net);
         await evidenceStore.writeNetworkRequest(net);
+        const event: NormalizedEvent = { diagnosticId: net.requestId, runId, targetId: options.target.id,
+          timestamp: net.request.timestamp, monotonicTimestamp: net.request.monotonicTimestamp,
+          category: "network", severity: entry.blockedBySafetyGuard || !entry.ok ? "error" : "info",
+          source: entry.blockedBySafetyGuard ? "safety-policy-blocked" : "application",
+          summary: `${entry.method} ${entry.url}: ${entry.blockedBySafetyGuard ? "blocked by safety policy" : entry.status ?? entry.failedReason ?? "recorded"}`,
+          rawEvidenceId: net.requestId };
+        normalizedEvents.push(event);
+        await evidenceStore.writeNormalizedEvent(event);
       }
 
       // Note: Exceptions would need to be collected from signals during crawl
@@ -2047,6 +2406,18 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
 
     const finishedMs = clock.nowMs();
     const finishedAt = clock.isoNow();
+
+    if (activeSession.drainProtocolEvents) {
+      const protocol = activeSession.drainProtocolEvents();
+      if (protocol.truncated) limitations.push("Raw CDP metadata reached the 5000-event capture limit");
+      for (const entry of protocol.events) {
+        await evidenceStore.writeRawCdpEvent({ eventId: nextId("cdp"), runId, targetId: options.target.id,
+          receivedAt: entry.receivedAt, monotonicTimestamp: clock.nowMs(),
+          domain: entry.method.split(".")[0] ?? "unknown", method: entry.method, params: entry.params });
+      }
+    } else if (options.adapter.info.kind === "cdp") {
+      limitations.push("Raw CDP metadata is unavailable for this adapter session");
+    }
 
     // Finalize evidence store
     const manifest = await evidenceStore.finalize(
@@ -2119,43 +2490,13 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
       }
     }
 
-    // Convert analysis findings to standard findings
+    // Convert analysis findings with stable signatures shared by live and reconstructed reports.
     for (const af of analysisFindings) {
-      const confidenceMap = { low: "LOW", medium: "MEDIUM", high: "HIGH" } as const;
-      const finding: any = {
-        id: af.ruleId + "_" + nextId("analysis").split("_").slice(-2).join("_"),
-        category: af.category,
-        severity: af.severity,
-        status: "NEW",
-        targetId: options.target.id,
-        elementKey: af.relatedActionIds[0] ?? "unknown",
-        elementName: "",
-        elementRole: "",
-        identityConfidence: "MEDIUM",
-        outcome: "FAIL",
-        reproductionPath: af.relatedActionIds,
-        errorSummary: af.title,
-        attributionConfidence: confidenceMap[af.confidence],
-        confirmed: false,
-        limitations: af.limitations,
-        signature: {
-          category: af.category,
-          elementKey: af.relatedActionIds[0] ?? "unknown",
-          targetId: options.target.id,
-          pageContext: "",
-          errorClassification: af.ruleId,
-          normalizedErrorMessage: af.title,
-          interactionContext: af.relatedActionIds.join(", "),
-        },
-      };
-      if (af.evidenceRefs.length > 0) {
-        finding.evidenceRef = af.evidenceRefs[0];
-      }
-      findings.push(finding);
+      findings.push(analysisFindingToFinding(af, options.target.id, options.target.entryPoint));
     }
 
     const baselineComparison = compareWithBaseline({
-      findings,
+      findings: consolidateFindings(findings),
       baseline: options.baseline,
       completionStatus,
       testedOrFailedElementKeys: testedOrFailedKeys,
@@ -2207,7 +2548,7 @@ export async function runCrawl(options: CrawlOptions): Promise<CrawlReport> {
       },
     };
 
-    return redactCrawlReport(report);
+    return redactEvidenceValue(redactCrawlReport(report), [...knownSecrets]) as CrawlReport;
   } finally {
     if (session !== null) {
       await session.dispose();

@@ -1,5 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
 
+const reviewPort = process.env.DPCRAWL_E2E_PORT ?? "4173";
+const reviewUrl = process.env.DPCRAWL_REVIEW_URL ?? `http://127.0.0.1:${reviewPort}`;
+
 export default defineConfig({
   testDir: "./e2e",
   timeout: 60000,
@@ -7,7 +10,7 @@ export default defineConfig({
   use: {
     headless: true,
     viewport: { width: 1440, height: 900 },
-    baseURL: process.env.DPCRAWL_REVIEW_URL ?? "http://127.0.0.1:4173",
+    baseURL: reviewUrl,
     screenshot: "only-on-failure",
     video: "retain-on-failure",
     trace: "retain-on-failure",
@@ -43,8 +46,8 @@ export default defineConfig({
   webServer: {
     command: "node dist/dashboard-server.js",
     cwd: "..",
-    env: { DPCRAWL_API_PORT: "4173" },
-    url: "http://127.0.0.1:4173",
+    env: { DPCRAWL_API_PORT: reviewPort },
+    url: reviewUrl,
     reuseExistingServer: !process.env.CI,
     timeout: 120000,
   },

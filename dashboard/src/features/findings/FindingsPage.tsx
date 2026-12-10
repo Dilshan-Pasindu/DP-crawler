@@ -192,40 +192,43 @@ export function FindingsPage() {
 
           {selectedFinding ? (
             <div className="space-y-4 rounded-card border border-border-subtle bg-surface p-5 text-xs">
-              <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border-subtle pb-3">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <SeverityBadge severity={selectedFinding.severity} />
-                    <ConfidenceMeter level={selectedFinding.confidence} />
-                    <span className="rounded bg-surface-raised px-1.5 py-0.5 font-mono text-[11px]">
-                      {selectedFinding.analysisLevel}
-                    </span>
-                    {selectedFinding.detectionMethod?.includes("human") && <HumanInputBadge />}
-                  </div>
-                  <h2 className="mt-2 text-sm font-semibold text-text-primary">{selectedFinding.title}</h2>
+              <div className="space-y-2 border-b border-border-subtle pb-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <SeverityBadge severity={selectedFinding.severity} />
+                  <span className="inline-flex items-center gap-1 text-xs text-text-muted">Attribution <ConfidenceMeter level={selectedFinding.confidence} /></span>
+                  <span className="rounded bg-surface-raised px-1.5 py-0.5 text-[11px] text-text-secondary">{selectedFinding.failureClass} · {selectedFinding.certainty}</span>
+                  <span className="rounded bg-surface-raised px-1.5 py-0.5 text-[11px] text-text-secondary">{selectedFinding.findingStatus}</span>
+                  <span className="rounded bg-surface-raised px-1.5 py-0.5 font-mono text-[11px]">
+                    {selectedFinding.analysisLevel}
+                  </span>
+                  {selectedFinding.detectionMethod?.includes("human") && <HumanInputBadge />}
                 </div>
-                <select
-                  aria-label="Update finding triage status"
-                  value={selectedFinding.triageStatus}
-                  onChange={(e) =>
-                    triageMut.mutate({
-                      id: selectedFinding.id,
-                      triageStatus: e.target.value as FindingTriageStatus,
-                    })
-                  }
-                  className="rounded-control border border-border bg-sunken px-2 py-1 text-xs text-text-primary"
-                >
-                  <option value="open">Open</option>
-                  <option value="acknowledged">Acknowledged</option>
-                  <option value="resolved">Resolved</option>
-                  <option value="false_positive">False positive</option>
-                  <option value="wont_fix">Won't fix</option>
-                </select>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="min-w-0 text-sm font-semibold text-text-primary">{selectedFinding.title}</h2>
+                  <select
+                    aria-label="Update finding triage status"
+                    value={selectedFinding.triageStatus}
+                    onChange={(e) =>
+                      triageMut.mutate({
+                        id: selectedFinding.id,
+                        triageStatus: e.target.value as FindingTriageStatus,
+                      })
+                    }
+                    className="rounded-control border border-border bg-sunken px-2 py-1 text-xs text-text-primary"
+                  >
+                    <option value="open">Open</option>
+                    <option value="acknowledged">Acknowledged</option>
+                    <option value="resolved">Resolved</option>
+                    <option value="false_positive">False positive</option>
+                    <option value="wont_fix">Won't fix</option>
+                  </select>
+                </div>
               </div>
 
               <div>
                 <div className="font-semibold text-text-primary">Summary</div>
                 <p className="mt-1 whitespace-pre-wrap text-text-secondary">{selectedFinding.summary}</p>
+                <p className="mt-1 text-xs text-text-muted">{selectedFinding.confirmed ? "Reproduced in a confirmation attempt" : "No independent confirmation recorded"} · {selectedFinding.impact}</p>
               </div>
 
               <div>
@@ -255,18 +258,41 @@ export function FindingsPage() {
                     >
                       <div className="flex items-center gap-2">
                         <ObservedBadge kind="inferred" />
-                        <span className="font-medium text-text-primary">{note.statement}</span>
+                        <span className="font-medium text-text-primary">{note.certainty}: {note.statement}</span>
                       </div>
                       <p className="mt-1 text-[11px] text-text-secondary">Basis: {note.basis}</p>
                     </div>
                   ))}
+                  {selectedFinding.inferredNotes.length === 0 ? <p className="text-text-muted">No root cause explanation recorded.</p> : null}
                 </div>
               </div>
 
-              <NotVerifiedState
-                title="Level 2 AI Root-Cause Enrichment"
-                reason="Level 2 external LLM enrichment is not configured for this session; showing verified Level 1 deterministic findings only."
-              />
+              <div>
+                <div className="font-semibold text-text-primary">Evidence references</div>
+                {selectedFinding.evidenceRefs.length > 0 ? (
+                  <ul className="mt-1.5 space-y-1 text-xs font-mono text-text-secondary">
+                    {selectedFinding.evidenceRefs.map((ref) => <li key={ref} className="break-all">{ref}</li>)}
+                  </ul>
+                ) : <p className="mt-1 text-text-muted">No direct evidence reference recorded for this finding.</p>}
+              </div>
+
+              {selectedFinding.level2?.advisory ? (
+                <section className="space-y-2 rounded-card border border-border-default bg-surface-raised p-3" aria-label="Level 2 advisory analysis">
+                  <h3 className="font-semibold text-text-primary">Level 2 advisory analysis</h3>
+                  <p className="text-xs text-text-muted">Provider suggestions are hypotheses. Review the Level 1 evidence before acting.</p>
+                  <p><strong>Possible cause:</strong> {selectedFinding.level2.advisory.rootCauseTheme}</p>
+                  <p><strong>Suggested fix:</strong> {selectedFinding.level2.advisory.remediationHint}</p>
+                  <p><strong>Reproduction guidance:</strong> {selectedFinding.level2.advisory.reproSummary}</p>
+                  {selectedFinding.level2.advisory.supportingEvidenceRefs.length > 0 && (
+                    <p className="break-all text-xs text-text-secondary">Linked evidence: {selectedFinding.level2.advisory.supportingEvidenceRefs.join(", ")}</p>
+                  )}
+                </section>
+              ) : (
+                <NotVerifiedState
+                  title="Level 2 advisory analysis"
+                  reason={selectedFinding.level2?.message ?? "Level 2 was not enabled for this run."}
+                />
+              )}
             </div>
           ) : null}
         </div>

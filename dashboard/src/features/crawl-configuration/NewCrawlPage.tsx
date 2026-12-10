@@ -1,7 +1,8 @@
 import { SafetyPolicyFields } from "./SafetyPolicyFields";
 import { AuthenticationFields } from "./AuthenticationFields";
+import { ExpectedOutcomeFields } from "./ExpectedOutcomeFields";
 import { PageHeader } from "@/components/common/PageHeader";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
@@ -41,7 +42,7 @@ export function NewCrawlPage() {
   const initialProjectId = searchParams.get("projectId") ?? "";
 
   const [step, setStep] = useState(0);
-  const [validationIssues, setValidationIssues] = useState<string[]>([]);
+  const [validationAttempted, setValidationAttempted] = useState(false);
   const [singlePageMode, setSinglePageMode] = useState(false);
   const [projectId, setProjectId] = useState(initialProjectId);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -82,10 +83,8 @@ export function NewCrawlPage() {
     resolver: async (data) => {
       const res = CrawlPresetInputSchema.safeParse(data);
       if (res.success) {
-        setValidationIssues([]);
         return { values: res.data as WizardForm, errors: {} };
       }
-      setValidationIssues(res.error.issues.map(issue => `${issue.path.join(".")}: ${issue.message}`));
       const errors: Record<string, { type: string; message: string }> = {};
       for (const issue of res.error.issues) {
         const key = issue.path.join(".");
@@ -96,6 +95,7 @@ export function NewCrawlPage() {
     defaultValues: {
       name: "Safe Smoke Inspection",
       description: "Conservative read-only crawl with screenshots and Level 1 diagnostics",
+      successCriteria: [],
       target: {
         platform: "web",
         adapter: "cdp",
@@ -124,6 +124,10 @@ export function NewCrawlPage() {
         websocketMonitoring: true,
         level1Analysis: true,
         level2Analysis: false,
+        level2Provider: "openai-compatible",
+        level2Model: "gpt-4o-mini",
+        level2MaxEvidenceBytes: 200000,
+        level2TimeoutSeconds: 60,
         enableInteractiveInput: true,
         showLiveBrowser: true,
       },
@@ -142,6 +146,11 @@ export function NewCrawlPage() {
   });
 
   const values = form.watch();
+  const currentValidation = validationAttempted ? CrawlPresetInputSchema.safeParse(values) : null;
+  const validationIssues = currentValidation && !currentValidation.success
+    ? currentValidation.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+    : [];
+  const safetyConfirmationIssue = validationIssues.find((issue) => issue.startsWith("safety.testEnvironmentConfirmed:"));
   const projects = projectsQ.data?.items ?? [];
   const adapters = capsQ.data?.adapters ?? [];
   const selectedAdapterCaps = adapters.find((a) => a.adapter === values.target.adapter);
@@ -162,7 +171,7 @@ export function NewCrawlPage() {
       if (p.platform === "web") {
         try {
           form.setValue("safety.allowedOrigins", [new URL(p.entryPoint).origin]);
-        } catch {}
+        } catch { }
       }
     }
   }, [projectId, projects, form]);
@@ -171,23 +180,16 @@ export function NewCrawlPage() {
   useEffect(() => {
     try {
       localStorage.setItem(DRAFT_KEY, JSON.stringify({ projectId, values }));
-    } catch {}
+    } catch { }
   }, [projectId, values]);
 
-  const safetyPosture = useMemo(() => {
-    const s = values.safety;
-    if (s.allowDestructive && (s.allowExternalNavigation || s.httpMutationPolicy === "allow")) return "unrestricted";
-    if (
-      s.allowDestructive ||
-      s.allowFormSubmission ||
-      s.allowExternalNavigation ||
-      s.httpMutationPolicy !== "block" ||
-      s.websocketPolicy === "allow"
-    ) {
-      return "elevated";
-    }
-    return "safe";
-  }, [values.safety]);
+  const safety = values.safety;
+  const safetyPosture = safety.allowDestructive && (safety.allowExternalNavigation || safety.httpMutationPolicy === "allow")
+    ? "unrestricted"
+    : safety.allowDestructive || safety.allowFormSubmission || safety.allowExternalNavigation ||
+      safety.httpMutationPolicy !== "block" || safety.websocketPolicy === "allow"
+      ? "elevated"
+      : "safe";
 
   const launchMut = useMutation({
     mutationFn: () =>
@@ -200,13 +202,14 @@ export function NewCrawlPage() {
       toast.success(`Crawl launched (${session.id})`);
       try {
         localStorage.removeItem(DRAFT_KEY);
-      } catch {}
+      } catch { }
       navigate(`/crawls/${session.id}`);
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Failed to launch crawl"),
   });
 
   const runPreflight = async () => {
+    setValidationAttempted(true);
     try {
       const res = await dashboardApi.preflightCrawl(values as unknown as Record<string, unknown>);
       setPreflightResult(res);
@@ -266,6 +269,7 @@ export function NewCrawlPage() {
       const parsed = JSON.parse(await file.text());
       const validated = CrawlPresetInputSchema.parse(parsed);
       form.reset(validated);
+      setValidationAttempted(false);
       toast.success("Configuration imported");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Invalid configuration JSON");
@@ -318,13 +322,12 @@ export function NewCrawlPage() {
 
       {/* Persistent Safety Posture Banner */}
       <div
-        className={`flex flex-wrap items-center justify-between gap-3 rounded-card border px-4 py-2.5 text-xs ${
-          safetyPosture === "safe"
+        className={`flex flex-wrap items-center justify-between gap-3 rounded-card border px-4 py-2.5 text-xs ${safetyPosture === "safe"
             ? "border-status-success-border bg-status-success-bg text-status-success-fg"
             : safetyPosture === "elevated"
               ? "border-status-warning-border bg-status-warning-bg text-status-warning-fg"
               : "border-status-danger-border bg-status-danger-bg text-status-danger-fg"
-        }`}
+          }`}
       >
         <div className="flex items-center gap-2 font-semibold">
           {safetyPosture === "safe" ? <ShieldCheck className="h-4 w-4" /> : <ShieldAlert className="h-4 w-4" />}
@@ -352,11 +355,10 @@ export function NewCrawlPage() {
                 key={s.id}
                 type="button"
                 onClick={() => setStep(s.id)}
-                className={`flex-1 min-w-28 xl:w-full rounded-control border px-3 py-2.5 text-left text-xs transition-colors ${
-                  step === s.id
+                className={`flex-1 min-w-28 xl:w-full rounded-control border px-3 py-2.5 text-left text-xs transition-colors ${step === s.id
                     ? "border-accent bg-surface-raised text-text-primary"
                     : "border-border-subtle bg-surface text-text-secondary hover:bg-surface-raised/60"
-                }`}
+                  }`}
               >
                 <div className="font-semibold">
                   {s.id + 1}. {s.title}
@@ -411,11 +413,10 @@ export function NewCrawlPage() {
                         form.setValue("target.adapter", card.adapter);
                         if (card.platform !== "web") form.setValue("auth", { mode: "none" });
                       }}
-                      className={`rounded-control border p-3 text-left ${
-                        selected
+                      className={`rounded-control border p-3 text-left ${selected
                           ? "border-accent bg-surface-raised"
                           : "border-border-subtle bg-sunken hover:border-border"
-                      }`}
+                        }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-text-primary">{card.label}</span>
@@ -441,12 +442,20 @@ export function NewCrawlPage() {
                 ) : null}
               </div>
               {values.target.platform === "electron" || values.target.platform === "tauri" ? (
-                <label className="block space-y-1 font-medium text-text-secondary">CDP endpoint (optional)
-                  <input aria-label="CDP endpoint" {...form.register("target.cdpEndpoint")}
-                    placeholder="http://127.0.0.1:9222"
-                    className="w-full rounded-control border border-border bg-sunken px-3 py-1.5 font-mono text-text-primary" />
-                  <span className="block text-xs font-normal text-text-muted">Attach to an application with remote debugging enabled. Run preflight to check support on this host.</span>
-                </label>
+                <div className="space-y-3">
+                  <label className="block space-y-1 font-medium text-text-secondary">CDP endpoint (optional)
+                    <input aria-label="CDP endpoint" {...form.register("target.cdpEndpoint")}
+                      placeholder="http://127.0.0.1:9222"
+                      className="w-full rounded-control border border-border bg-sunken px-3 py-1.5 font-mono text-text-primary" />
+                    <span className="block text-xs font-normal text-text-muted">With an endpoint, the crawler inspects the renderer through CDP.</span>
+                  </label>
+                  <label className="block space-y-1 font-medium text-text-secondary">Native fallback process identity (optional)
+                    <input aria-label="Native fallback process identity" {...form.register("target.processIdentity")}
+                      placeholder="App bundle ID on macOS, executable name on Windows"
+                      className="w-full rounded-control border border-border bg-sunken px-3 py-1.5 font-mono text-text-primary" />
+                    <span className="block text-xs font-normal text-text-muted">With no CDP endpoint, Electron and Windows Tauri require a matching local app and process identity. Native inspection cannot see renderer DOM or intercept network or IPC. macOS Tauri can use its verified app bundle identity.</span>
+                  </label>
+                </div>
               ) : null}
             </section>
           ) : null}
@@ -629,9 +638,8 @@ export function NewCrawlPage() {
                     <label
                       key={field}
                       title={cap?.reason ?? undefined}
-                      className={`flex items-center justify-between rounded-control border border-border-subtle bg-sunken px-3 py-2 ${
-                        unsupported ? "opacity-50" : ""
-                      }`}
+                      className={`flex items-center justify-between rounded-control border border-border-subtle bg-sunken px-3 py-2 ${unsupported ? "opacity-50" : ""
+                        }`}
                     >
                       <div className="flex items-center gap-2">
                         <input type="checkbox" disabled={unsupported} {...form.register(field as any)} />
@@ -641,6 +649,81 @@ export function NewCrawlPage() {
                     </label>
                   );
                 })}
+              </div>
+              {values.capture.level2Analysis ? (
+                <div className="space-y-3 rounded-control border border-border-subtle bg-sunken p-3">
+                  <p className="text-xs text-text-secondary">Supported means Level 2 can run. Provider access and the API key are checked on the machine running the crawl; check the run status for the result.</p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="level2-provider" className="block text-xs font-medium text-text-secondary">Level 2 provider</label>
+                    <select id="level2-provider" {...form.register("capture.level2Provider", {
+                      onChange: (event) => {
+                        if (event.target.value === "openrouter-free") {
+                          form.setValue("capture.level2Model", "openrouter/free", { shouldValidate: true });
+                          form.setValue("capture.level2ApiKeyEnvVar", "OPENROUTER_API_KEY", { shouldValidate: true });
+                          form.setValue("capture.level2Endpoint", undefined, { shouldValidate: true });
+                        } else if (event.target.value === "openai-compatible") {
+                          form.setValue("capture.level2Model", "gpt-4o-mini", { shouldValidate: true });
+                          form.setValue("capture.level2ApiKeyEnvVar", undefined, { shouldValidate: true });
+                        }
+                      }
+                    })}
+                      className="mt-1 w-full rounded-control border border-border bg-surface px-3 py-1.5 text-text-primary">
+                      <option value="openai-compatible">OpenAI compatible</option>
+                      <option value="openrouter-free">OpenRouter free</option>
+                      <option value="deterministic">Deterministic advisory</option>
+                    </select>
+                  </div>
+                  {values.capture.level2Provider !== "deterministic" ? (
+                    <>
+                      <div>
+                        <label htmlFor="level2-model" className="block text-xs font-medium text-text-secondary">Model</label>
+                        <input id="level2-model" {...form.register("capture.level2Model")}
+                          className="mt-1 w-full rounded-control border border-border bg-surface px-3 py-1.5 text-text-primary" />
+                        {values.capture.level2Provider === "openrouter-free" && <p className="mt-1 text-xs text-text-muted">Use openrouter/free or a model ID ending in :free. Free access is rate limited.</p>}
+                      </div>
+                      {values.capture.level2Provider === "openrouter-free" ? (
+                        <p className="sm:col-span-2 text-xs text-text-secondary">Set <code>OPENROUTER_API_KEY</code> on the machine running the crawl. The key stays out of this form and saved presets.</p>
+                      ) : <div className="sm:col-span-2">
+                        <label htmlFor="level2-key-env" className="block text-xs font-medium text-text-secondary">API key environment variable (optional)</label>
+                        <input id="level2-key-env" {...form.register("capture.level2ApiKeyEnvVar", {
+                          setValueAs: (value: string) => value.trim() || undefined,
+                        })} placeholder="OPENAI_API_KEY"
+                          className="mt-1 w-full rounded-control border border-border bg-surface px-3 py-1.5 font-mono text-text-primary" />
+                        <p className="mt-1 text-xs text-text-muted">Set the variable on the machine running the crawl. Keys are never entered into this form.</p>
+                      </div>}
+                      {values.capture.level2Provider === "openai-compatible" && <div className="sm:col-span-2">
+                        <label htmlFor="level2-endpoint" className="block text-xs font-medium text-text-secondary">Provider endpoint (optional)</label>
+                        <input id="level2-endpoint" type="url" {...form.register("capture.level2Endpoint", {
+                          setValueAs: (value: string) => value.trim() || undefined,
+                        })} placeholder="https://api.openai.com/v1/chat/completions"
+                          className="mt-1 w-full rounded-control border border-border bg-surface px-3 py-1.5 font-mono text-text-primary" />
+                        <p className="mt-1 text-xs text-text-muted">HTTPS is required for remote endpoints. Local loopback HTTP is supported for testing.</p>
+                      </div>}
+                      <div>
+                        <label htmlFor="level2-budget" className="block text-xs font-medium text-text-secondary">Evidence package limit (bytes)</label>
+                        <input id="level2-budget" type="number" min={512} max={1000000}
+                          {...form.register("capture.level2MaxEvidenceBytes", { valueAsNumber: true })}
+                          className="mt-1 w-full rounded-control border border-border bg-surface px-3 py-1.5 text-text-primary" />
+                      </div>
+                      <div>
+                        <label htmlFor="level2-timeout" className="block text-xs font-medium text-text-secondary">Provider timeout (seconds)</label>
+                        <input id="level2-timeout" type="number" min={1} max={120}
+                          {...form.register("capture.level2TimeoutSeconds", { valueAsNumber: true })}
+                          className="mt-1 w-full rounded-control border border-border bg-surface px-3 py-1.5 text-text-primary" />
+                      </div>
+                    </>
+                  ) : null}
+                  </div>
+                </div>
+              ) : null}
+              <div>
+                <label htmlFor="visual-baseline" className="block font-medium text-text-secondary">Initial page visual baseline (optional PNG path)</label>
+                <input id="visual-baseline" type="text" {...form.register("capture.visualBaselinePath", {
+                  setValueAs: (value: string) => value.trim() || undefined,
+                })} placeholder="/path/on/crawler-host/baseline.png"
+                  className="mt-1 w-full rounded-control border border-border bg-sunken px-3 py-1.5 font-mono text-text-primary" />
+                <p className="mt-1 text-xs text-text-muted">Use a screenshot of the same initial page and viewport. The file must exist on the machine running the crawl.</p>
               </div>
             </section>
           ) : null}
@@ -743,8 +826,8 @@ export function NewCrawlPage() {
                   I confirm this target is a safe local/staging/test environment and authorized for automated inspection.
                 </span>
               </label>
-              {form.formState.errors.safety?.testEnvironmentConfirmed ? (
-                <p className="text-status-danger-fg">{form.formState.errors.safety.testEnvironmentConfirmed.message}</p>
+              {safetyConfirmationIssue ? (
+                <p className="text-status-danger-fg">{safetyConfirmationIssue}</p>
               ) : null}
             </section>
           ) : null}
@@ -752,6 +835,10 @@ export function NewCrawlPage() {
           {showSection(4) ? (
             <section className="space-y-4">
               <h2 className="text-sm font-semibold text-text-primary">5. Review & Pre-flight Launch</h2>
+              <ExpectedOutcomeFields
+                value={values.successCriteria}
+                onChange={(criteria) => form.setValue("successCriteria", [...criteria], { shouldValidate: true })}
+              />
               {validationIssues.length > 0 ? <div role="alert" className="rounded-control border border-status-danger-border bg-status-danger-bg p-3 text-xs text-status-danger-fg">
                 <p className="font-semibold">Resolve these configuration errors before launch:</p>
                 <ul className="mt-1 list-inside list-disc">{validationIssues.map(issue => <li key={issue}>{issue}</li>)}</ul>
@@ -768,6 +855,7 @@ export function NewCrawlPage() {
                   type="button"
                   disabled={!projectId || launchMut.isPending}
                   onClick={async () => {
+                    setValidationAttempted(true);
                     const valid = await form.trigger();
                     if (!valid) {
                       toast.error("Fix validation errors before launching (check Safety confirmation).");

@@ -162,7 +162,9 @@ export class DashboardStorage {
     } else {
       requests.push(request);
     }
-    await writeFile(requestsPath, `${JSON.stringify(requests, null, 2)}\n`, "utf8");
+    const temporaryPath = `${requestsPath}.${randomUUID()}.tmp`;
+    await writeFile(temporaryPath, `${JSON.stringify(requests, null, 2)}\n`, "utf8");
+    await rename(temporaryPath, requestsPath);
   }
 
   async loadInputRequests(sessionId: string): Promise<InputRequest[]> {

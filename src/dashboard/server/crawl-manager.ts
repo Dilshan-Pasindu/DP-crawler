@@ -9,11 +9,14 @@ import { renderHtmlReport } from "../../brain/report/html.js";
 import { renderJsonReport } from "../../brain/report/json.js";
 import { renderMarkdownReport } from "../../brain/report/markdown.js";
 import { ProfileConfigSchema, profileToTargetDescriptor } from "../../config.js";
-import type { Platform, TargetDescriptor } from "../../model/index.js";
+import { runConfiguredEnrichment } from "../../enrichment/orchestrator.js";
+import type { CrawlReport, Platform, TargetDescriptor } from "../../model/index.js";
 import type {
   CrawlPresetConfig,
   CrawlSessionKpis,
   CrawlSessionRecord,
+  DashboardEventEnvelope,
+  DashboardEventType,
   FindingSeverity,
   InputRequest,
   InputResponse,
@@ -99,9 +102,11 @@ export function buildTargetDescriptor(
       entryPoint: config.target.entryPoint,
       allowedOrigins: derivedOrigins,
       ...(config.target.cdpEndpoint ? { cdpEndpoint: config.target.cdpEndpoint } : {}),
+      ...(config.target.processIdentity ? { processIdentity: config.target.processIdentity } : {}),
     },
     limits: {
       maxDepth: config.scope.maxDepth,
+      maxPages: config.scope.maxPages,
       maxInteractions: config.scope.maxInteractions,
       maxRunMinutes: config.scope.maxRunMinutes,
       maxElementRetries: config.scope.maxElementRetries,
@@ -120,6 +125,7 @@ export function buildTargetDescriptor(
       allowWebSocketConnections: config.safety.websocketPolicy === "allow" ? config.safety.allowWebSocketConnections ?? [] : [],
     },
     auth: config.auth ?? { mode: "none" },
+    successCriteria: config.successCriteria ?? [],
     evidence: {
       outputDir,
       screenshots: {
@@ -128,6 +134,9 @@ export function buildTargetDescriptor(
         format: config.capture.screenshotFormat,
         fullPage: config.capture.fullPageScreenshots,
       },
+      ...(config.capture.visualBaselinePath !== undefined
+        ? { visualBaselinePath: config.capture.visualBaselinePath }
+        : {}),
       diagnostics: {
         console: config.capture.consoleMonitoring,
         exceptions: config.capture.runtimeDiagnostics,
@@ -136,7 +145,15 @@ export function buildTargetDescriptor(
       },
       analysis: {
         level1: { enabled: config.capture.level1Analysis },
-        level2: { enabled: config.capture.level2Analysis },
+        level2: {
+          enabled: config.capture.level2Analysis,
+          provider: config.capture.level2Provider,
+          model: config.capture.level2Model,
+          ...(config.capture.level2Endpoint ? { endpoint: config.capture.level2Endpoint } : {}),
+          ...(config.capture.level2ApiKeyEnvVar ? { apiKeyEnvVar: config.capture.level2ApiKeyEnvVar } : {}),
+          maxEvidenceBytes: config.capture.level2MaxEvidenceBytes,
+          timeoutSeconds: config.capture.level2TimeoutSeconds,
+        },
       },
     },
     confirmation: "off",
@@ -148,7 +165,7 @@ export function buildTargetDescriptor(
     ...(config.target.platform === "web"
       ? {
           headless: !(config.capture.showLiveBrowser ?? true),
-          liveStream: true,
+          liveStream: config.capture.screenshots,
         }
       : {}),
     evidence: {
@@ -368,6 +385,7 @@ export class CrawlJobManager {
     project: ProjectRecord;
     config: CrawlPresetConfig;
     confirmedElevated?: boolean;
+    deferExecution?: boolean;
   }): Promise<CrawlSessionRecord> {
     const posture = computeSafetyPosture(params.config.safety);
     if (posture !== "safe" && !params.confirmedElevated) {
@@ -407,10 +425,113 @@ export class CrawlJobManager {
     this.sessionUpdates = insert.catch(() => {});
     await insert;
 
-    // Launch asynchronously without blocking HTTP response
-    void this.executeJob(session, params.project);
+    // Remote jobs keep the queued record but execute only on the assigned worker.
+    if (!params.deferExecution) void this.executeJob(session, params.project);
 
     return session;
+  }
+
+  async startRemoteCrawl(sessionId: string): Promise<void> {
+    const session = (await this.storage.listSessions()).find((item) => item.id === sessionId);
+    if (!session || session.state !== "queued") throw new Error("Remote crawl is not queued.");
+    await this.updateSession(sessionId, {
+      state: "running", startedAt: new Date().toISOString(), currentStep: "Worker started crawl",
+    });
+  }
+
+  async recordRemoteEvent(sessionId: string, event: {
+    type: DashboardEventType;
+    level: "debug" | "info" | "warn" | "error";
+    category: DashboardEventEnvelope["category"];
+    message: string;
+    payload: Record<string, unknown>;
+  }): Promise<void> {
+    const session = (await this.storage.listSessions()).find((item) => item.id === sessionId);
+    if (!session || !["running", "cancelling"].includes(session.state)) return;
+    if (event.type === "page.discovered" || event.type === "interaction.started" || event.type === "crawl.progress") {
+      await this.updateSession(sessionId, {
+        currentStep: event.message,
+        ...(typeof event.payload.location === "string" ? { currentUrl: event.payload.location } : {}),
+        ...(typeof event.payload.url === "string" ? { currentUrl: event.payload.url } : {}),
+      });
+    }
+    await this.eventManager.publish({ sessionId, ...event });
+  }
+
+  async requestRemoteInput(sessionId: string, request: InputRequest): Promise<InputResponse> {
+    const session = (await this.storage.listSessions()).find((item) => item.id === sessionId);
+    if (!session || !["running", "cancelling"].includes(session.state) || !session.config.capture.enableInteractiveInput) {
+      throw new Error("Interactive input is unavailable for this worker session.");
+    }
+    return this.inputRequestManager.requestInput({ ...request, sessionId, status: "pending" });
+  }
+
+  async cancelRemoteInput(sessionId: string, requestId: string): Promise<void> {
+    const pending = this.inputRequestManager.getPendingRequest(requestId);
+    if (pending?.sessionId === sessionId) await this.inputRequestManager.cancelRequest(requestId);
+  }
+
+  async cleanupRemoteInputs(sessionId: string): Promise<void> {
+    await this.inputRequestManager.cleanupSession(sessionId);
+  }
+
+  async completeRemoteCrawl(sessionId: string, report: CrawlReport, screenshotCount: number): Promise<void> {
+    const session = (await this.storage.listSessions()).find((item) => item.id === sessionId);
+    if (!session || !["running", "cancelling"].includes(session.state)) throw new Error("Remote crawl is not active.");
+    if (report.targetId !== session.projectId || report.targetEntryPoint !== session.targetEntryPoint) {
+      throw new Error("Worker report does not match the assigned target.");
+    }
+    if (report.completionStatus !== "COMPLETED") {
+      throw new Error(report.completionReason ?? `Worker crawl ended with ${report.completionStatus}.`);
+    }
+    await Promise.all([
+      writeFile(path.join(session.outputDir, "report.html"), renderHtmlReport(report), "utf8"),
+      writeFile(path.join(session.outputDir, "bugs.md"), renderMarkdownReport(report), "utf8"),
+    ]);
+    const severityCounts: Record<FindingSeverity, number> = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, INFO: 0 };
+    for (const finding of report.findings) severityCounts[finding.severity]++;
+    const events = await this.storage.loadSessionEvents(sessionId);
+    const finishedAt = new Date().toISOString();
+    await this.updateSession(sessionId, {
+      state: "completed", finishedAt, durationMs: report.operational.durationMs,
+      kpis: {
+        pagesDiscovered: report.behaviorGraph?.nodes.length ?? events.filter((item) => item.type === "page.discovered").length,
+        elementsInspected: report.coverage.discovered,
+        actionsExecuted: report.coverage.tested,
+        screenshotsCaptured: screenshotCount,
+        findingsCount: report.findings.length,
+        severityCounts,
+        networkRequests: report.diagnostics?.network?.length ?? 0,
+        failedRequests: report.diagnostics?.network?.filter((item) => !item.ok).length ?? 0,
+        consoleErrors: report.diagnostics?.console?.length ?? 0,
+      },
+      limitations: [...report.limitations],
+      currentStep: "Worker crawl completed",
+    });
+    await this.updateProjectLastRun(session.projectId, finishedAt, "completed");
+    await this.eventManager.publish({ sessionId, type: "crawl.completed", level: "info", category: "lifecycle",
+      message: `Worker crawl completed (${report.findings.length} findings, ${report.coverage.tested} tested)`,
+      payload: { state: "completed", findingsCount: report.findings.length } });
+  }
+
+  async failRemoteCrawl(sessionId: string, state: "failed" | "cancelled", reason: string): Promise<void> {
+    const session = (await this.storage.listSessions()).find((item) => item.id === sessionId);
+    if (!session || !["queued", "running", "cancelling"].includes(session.state)) return;
+    const finishedAt = new Date().toISOString();
+    await this.updateSession(sessionId, { state, finishedAt, failureReason: reason, currentStep: reason });
+    await this.updateProjectLastRun(session.projectId, finishedAt, state);
+    await this.eventManager.publish({ sessionId, type: state === "cancelled" ? "crawl.cancelled" : "crawl.failed",
+      level: state === "cancelled" ? "warn" : "error", category: "lifecycle", message: reason,
+      payload: { state, failureReason: reason } });
+  }
+
+  async requestRemoteCancellation(sessionId: string): Promise<void> {
+    const session = (await this.storage.listSessions()).find((item) => item.id === sessionId);
+    if (session?.state === "running") {
+      await this.updateSession(sessionId, { state: "cancelling", currentStep: "Waiting for worker to stop" });
+    } else if (session?.state === "queued") {
+      await this.failRemoteCrawl(sessionId, "cancelled", "Cancelled before worker execution.");
+    }
   }
 
   async cancelCrawl(sessionId: string): Promise<CrawlSessionRecord | null> {
@@ -497,6 +618,7 @@ export class CrawlJobManager {
         configHash,
         limits: {
           maxDepth: session.config.scope.maxDepth,
+          maxPages: session.config.scope.maxPages,
           maxInteractions: session.config.scope.maxInteractions,
           maxRunMinutes: session.config.scope.maxRunMinutes,
           maxElementRetries: session.config.scope.maxElementRetries,
@@ -594,6 +716,21 @@ export class CrawlJobManager {
         writeFile(path.join(session.outputDir, "bugs.md"), renderMarkdownReport(report), "utf8"),
       ]);
 
+      const level2 = target.evidence?.analysis?.level2;
+      const enrichment = level2?.enabled && report.completionStatus !== "RUN_BLOCKED"
+        ? await runConfiguredEnrichment({ report, outputDir: session.outputDir, config: level2 })
+        : undefined;
+      if (enrichment) {
+        await this.eventManager.publish({
+          sessionId: session.id,
+          type: "analysis.completed",
+          level: enrichment.status === "failed" ? "warn" : "info",
+          category: "analysis",
+          message: `Level 2 ${enrichment.status}: ${enrichment.message}`,
+          payload: { status: enrichment.status, advisoryOnly: true, enrichedCount: enrichment.enrichedCount },
+        });
+      }
+
       if (report.completionStatus === "RUN_BLOCKED") {
         throw new Error(report.completionReason ?? "Crawl blocked by safety or adapter availability");
       }
@@ -630,7 +767,7 @@ export class CrawlJobManager {
         finishedAt,
         durationMs: report.operational.durationMs,
         kpis: finalKpis,
-        limitations: [...report.limitations],
+        limitations: [...report.limitations, ...(enrichment?.status === "failed" ? [`Level 2 enrichment failed: ${enrichment.message}`] : []), ...(enrichment?.limitations ?? [])],
         ...(latestScreenshotId ? { latestScreenshotId } : {}),
         ...(lastSuccessfulStep ? { lastSuccessfulStep } : {}),
       });

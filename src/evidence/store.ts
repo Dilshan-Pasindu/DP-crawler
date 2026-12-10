@@ -20,6 +20,7 @@ import type {
   RunManifest,
   EvidenceStoreConfig,
 } from "./types.js";
+import { redactEvidenceValue } from "../brain/redact.js";
 import type { TargetDescriptor } from "../model/target.js";
 
 interface StoreFileHandle {
@@ -62,6 +63,7 @@ export class EvidenceStore {
   };
 
   private screenshots: ScreenshotEvidence[] = [];
+  private readonly knownSecrets = new Set<string>();
   private truncated = false;
   private finalized = false;
 
@@ -80,6 +82,10 @@ export class EvidenceStore {
     this.evidenceDir = path.join(this.runDir, "evidence");
   }
 
+  registerSensitiveValues(values: readonly string[]): void {
+    for (const value of values) if (value.length >= 3) this.knownSecrets.add(value);
+  }
+
   /**
    * Initialize the evidence store
    */
@@ -87,6 +93,7 @@ export class EvidenceStore {
     await mkdir(this.evidenceDir, { recursive: true });
     await mkdir(path.join(this.evidenceDir, "screenshots"), { recursive: true });
     await mkdir(path.join(this.evidenceDir, "network", "bodies"), { recursive: true });
+    await writeFile(path.join(this.evidenceDir, "screenshots.jsonl"), "", "utf8");
 
     // Open streaming file handles
     this.rawCdpHandle = await this.openHandle("raw-cdp.jsonl");
@@ -112,7 +119,7 @@ export class EvidenceStore {
   }
 
   private async writeJsonl(handle: StoreFileHandle, obj: unknown): Promise<void> {
-    const line = JSON.stringify(obj) + "\n";
+    const line = JSON.stringify(this.config.redactSensitiveData ? redactEvidenceValue(obj, [...this.knownSecrets]) : obj) + "\n";
     const buffer = Buffer.from(line);
     await handle.fd.write(buffer);
     handle.hasher.update(buffer);
@@ -151,6 +158,9 @@ export class EvidenceStore {
   async writeActionContext(action: ActionContext): Promise<void> {
     if (this.finalized) return;
     await this.writeJsonl(this.actionsHandle!, action);
+    if (action.dispatchState === "uncertain") {
+      await this.actionsHandle!.fd.sync();
+    }
     this.counts.actions++;
   }
 
@@ -196,7 +206,9 @@ export class EvidenceStore {
       return;
     }
 
-    await writeFile(filePath, data, "utf8");
+    // Request and response bodies can contain arbitrary credentials without a recognizable key.
+    // Preserve size metadata only; body content is never written to evidence artifacts.
+    await writeFile(filePath, JSON.stringify({ redacted: true, originalSize: bytes }), "utf8");
   }
 
   /**
@@ -241,7 +253,7 @@ export class EvidenceStore {
   async recordScreenshot(evidence: ScreenshotEvidence): Promise<void> {
     if (this.finalized) return;
     this.screenshots.push(evidence);
-    await appendFile(path.join(this.evidenceDir, "screenshots.jsonl"), `${JSON.stringify(evidence)}\n`, "utf8");
+    await appendFile(path.join(this.evidenceDir, "screenshots.jsonl"), `${JSON.stringify(this.config.redactSensitiveData ? redactEvidenceValue(evidence, [...this.knownSecrets]) : evidence)}\n`, "utf8");
   }
 
   /**
@@ -330,7 +342,7 @@ export class EvidenceStore {
     // Write manifest
     await writeFile(
       path.join(this.runDir, "manifest.json"),
-      JSON.stringify(manifest, null, 2),
+      JSON.stringify(redactEvidenceValue(manifest, [...this.knownSecrets]), null, 2),
       "utf8"
     );
 
@@ -432,17 +444,35 @@ export async function loadRunEvidence(runDir: string): Promise<{
   const manifest: RunManifest = JSON.parse(manifestContent);
 
   const evidenceDir = path.join(resolvedRunDir, "evidence");
+  const streamIntegrity = new Map([
+    manifest.evidence.rawCdpEvents,
+    manifest.evidence.normalizedEvents,
+    manifest.evidence.actions,
+    manifest.evidence.correlations,
+    manifest.evidence.networkRequests,
+    manifest.evidence.consoleMessages,
+    manifest.evidence.exceptions,
+    manifest.evidence.navigations,
+    manifest.evidence.domMutations,
+  ].map(item => [path.basename(item.file), item]));
 
   const loadJsonl = async <T>(file: string): Promise<T[]> => {
     const filePath = path.join(evidenceDir, file);
+    const content = await readFile(filePath, "utf8");
+    let records: T[];
     try {
-      const content = await readFile(filePath, "utf8");
-      return content.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as T);
+      records = content.split("\n").filter(Boolean).map((line) => JSON.parse(line) as T);
     } catch {
-      return [];
+      throw new Error(`Corrupt finalized evidence stream: ${file}`);
     }
+    const expected = streamIntegrity.get(file);
+    if (expected && (records.length !== expected.count || createHash("sha256").update(content).digest("hex") !== expected.sha256)) {
+      throw new Error(`Finalized evidence integrity mismatch: ${file}`);
+    }
+    return records;
   };
 
+  await loadJsonl<RawCdpEvent>("raw-cdp.jsonl");
   const [
     normalizedEvents,
     actions,
@@ -466,12 +496,13 @@ export async function loadRunEvidence(runDir: string): Promise<{
   // Load screenshots from manifest
   const screenshots = await loadJsonl<ScreenshotEvidence>("screenshots.jsonl");
   for (const sf of manifest.evidence.screenshots.files) {
-    if (screenshots.some((s) => s.evidenceId === sf.evidenceId)) continue;
     const screenshotPath = path.join(resolvedRunDir, sf.file);
-    try {
-      const statResult = await stat(screenshotPath);
-      if (statResult.isFile()) {
-        screenshots.push({
+    const imageBytes = await readFile(screenshotPath);
+    if (createHash("sha256").update(imageBytes).digest("hex") !== sf.sha256) {
+      throw new Error(`Finalized screenshot integrity mismatch: ${sf.evidenceId}`);
+    }
+    if (screenshots.some((s) => s.evidenceId === sf.evidenceId)) continue;
+    screenshots.push({
           evidenceId: sf.evidenceId,
           runId: manifest.runId,
           capturedAt: "", // Would need to be stored in manifest
@@ -482,11 +513,7 @@ export async function loadRunEvidence(runDir: string): Promise<{
           width: 0,
           height: 0,
           format: "png",
-        } as ScreenshotEvidence);
-      }
-    } catch {
-      // Screenshot missing
-    }
+    } as ScreenshotEvidence);
   }
 
   return {

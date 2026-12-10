@@ -5,6 +5,7 @@ import { type BaselineFile } from "../brain/baseline.js";
 import { runCrawl } from "../brain/crawler.js";
 import { renderHtmlReport } from "../brain/report/html.js";
 import { renderJsonReport } from "../brain/report/json.js";
+import { runConfiguredEnrichment } from "../enrichment/orchestrator.js";
 import { renderMarkdownReport } from "../brain/report/markdown.js";
 import { getProfile, hashConfig, loadConfigFile, profileToTargetDescriptor } from "../config.js";
 import { analyzeGitImpact, type GitImpactOptions } from "../dashboard/server/git-impact.js";
@@ -131,6 +132,10 @@ export async function runCrawlCommand(params: {
       ? [writeFile(path.join(outputDir, "diagnostics.json"), JSON.stringify(report.diagnostics, null, 2), "utf8")]
       : []),
   ]);
+  const level2 = target.evidence?.analysis?.level2;
+  if (level2?.enabled && report.completionStatus !== "RUN_BLOCKED") {
+    await runConfiguredEnrichment({ report, outputDir, config: level2 });
+  }
 
   return {
     report,

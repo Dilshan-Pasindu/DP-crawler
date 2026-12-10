@@ -65,6 +65,7 @@ export type CrawlSessionState =
   | "running"
   | "cancelling"
   | "cancelled"
+  | "interrupted"
   | "completed"
   | "failed";
 
@@ -85,6 +86,16 @@ export interface DashboardAuthConfig {
 
 export interface CrawlPresetConfig {
   readonly auth?: DashboardAuthConfig;
+  readonly successCriteria?: readonly {
+    readonly actionKey: string;
+    readonly expectedPath?: string;
+    readonly expectedVisibleTestId?: string;
+    readonly expectedState?: {
+      readonly testId: string;
+      readonly marker: "selected:true" | "selected:false" | "expanded:true" | "expanded:false" |
+        "checked:true" | "checked:false" | "pressed:true" | "pressed:false";
+    };
+  }[];
   readonly id: string;
   readonly name: string;
   readonly description?: string;
@@ -95,6 +106,7 @@ export interface CrawlPresetConfig {
     readonly entryPoint: string;
     readonly workingDirectory?: string;
     readonly cdpEndpoint?: string;
+    readonly processIdentity?: string;
   };
   readonly scope: {
     readonly maxDepth: number;
@@ -115,6 +127,7 @@ export interface CrawlPresetConfig {
     readonly screenshots: boolean;
     readonly screenshotQuality: number;
     readonly screenshotFormat: "png" | "jpeg";
+    readonly visualBaselinePath?: string;
     readonly fullPageScreenshots: boolean;
     readonly domInspection: boolean;
     readonly accessibilityInspection: boolean;
@@ -124,6 +137,12 @@ export interface CrawlPresetConfig {
     readonly websocketMonitoring: boolean;
     readonly level1Analysis: boolean;
     readonly level2Analysis: boolean;
+    readonly level2Provider: "openai-compatible" | "openrouter-free" | "deterministic";
+    readonly level2Model: string;
+    readonly level2Endpoint?: string;
+    readonly level2ApiKeyEnvVar?: string;
+    readonly level2MaxEvidenceBytes: number;
+    readonly level2TimeoutSeconds: number;
     readonly enableInteractiveInput: boolean;
     readonly showLiveBrowser?: boolean;
   };
@@ -170,6 +189,10 @@ export type FindingSeverity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
 
 export interface DashboardFindingRecord {
   readonly id: string;
+  readonly failureClass: "application" | "automation" | "environment" | "inconclusive";
+  readonly certainty: "observed" | "likely" | "hypothesis";
+  readonly confirmed: boolean;
+  readonly findingStatus: "NEW" | "KNOWN" | "FIXED_CANDIDATE" | "REVIEW_REQUIRED";
   readonly sessionId: string;
   readonly projectId: string;
   readonly category: string;
@@ -183,7 +206,7 @@ export interface DashboardFindingRecord {
   readonly analysisLevel: "L1" | "L2";
   readonly confidence: "HIGH" | "MEDIUM" | "LOW";
   readonly observedFacts: readonly string[];
-  readonly inferredNotes: readonly { readonly statement: string; readonly basis: string }[];
+  readonly inferredNotes: readonly { readonly statement: string; readonly basis: string; readonly certainty: "likely" | "hypothesis" }[];
   readonly remediation: string;
   readonly elementKey: string;
   readonly elementName: string;
@@ -191,6 +214,16 @@ export interface DashboardFindingRecord {
   readonly pageContext?: string;
   readonly platform: PlatformKind;
   readonly evidenceRefs: readonly string[];
+  readonly level2?: {
+    readonly status: "completed" | "failed" | "skipped" | "unavailable";
+    readonly message: string;
+    readonly advisory?: {
+      readonly rootCauseTheme: string;
+      readonly remediationHint: string;
+      readonly reproSummary: string;
+      readonly supportingEvidenceRefs: readonly string[];
+    };
+  };
   readonly detectedAt: string;
 }
 
@@ -446,6 +479,7 @@ export interface WorkerJobRecord {
   readonly id: string;
   readonly projectId: string;
   readonly sessionId?: string;
+  readonly presetId?: string;
   readonly requiredOs?: "darwin" | "win32" | "linux";
   readonly requiredAdapter: AdapterKind;
   readonly requiredCapabilities: readonly string[];

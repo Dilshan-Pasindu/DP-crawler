@@ -4,6 +4,7 @@
  */
 
 import { CDPConnection } from "../web/cdp/connection.js";
+import { checkEmbeddedNativeFallback, openEmbeddedNativeFallback } from "../embedded-native-fallback.js";
 import { ElectronCapabilityDetector, ElectronCapabilities } from "./ElectronCapabilityDetector.js";
 import { ElectronTargetDiscovery, ElectronTargetInfo } from "./ElectronTargetDiscovery.js";
 import { ElectronSessionManager, ElectronSession } from "./ElectronSessionManager.js";
@@ -25,6 +26,7 @@ import { executeWebAction, resolveAndVerifyWebNode } from "../web/interaction.js
 import { installNetworkGuard } from "../web/network-guard.js";
 import { WebSignalCollector } from "../web/signals.js";
 import { CDPPage } from "../web/cdp/page.js";
+import { resolveScreenshotMasks } from "../web/screenshot-masks.js";
 import { CDPLocator } from "../web/cdp/locator.js";
 import { CDPSession } from "../web/cdp/connection.js";
 import {
@@ -59,8 +61,12 @@ export class ElectronCDPAdapter implements PlatformAdapter {
   }
 
   async checkAvailability(target: TargetDescriptor): Promise<{ readonly available: boolean; readonly details: readonly string[] }> {
+    const configuredEndpoint = target.cdpEndpoint ?? this.config.cdpEndpoint;
+    if (!configuredEndpoint?.trim()) {
+      return checkEmbeddedNativeFallback(target);
+    }
     const endpointCheck = validateElectronCdpEndpoint(
-      target.cdpEndpoint,
+      configuredEndpoint,
       target.safety.confirmRemote,
     );
     if (!endpointCheck.valid || endpointCheck.url === undefined) {
@@ -103,6 +109,9 @@ export class ElectronCDPAdapter implements PlatformAdapter {
   }
 
   async openSession(target: TargetDescriptor): Promise<AdapterSession> {
+    if (!(target.cdpEndpoint ?? this.config.cdpEndpoint)?.trim()) {
+      return openEmbeddedNativeFallback(target, { ...this.info, platform: target.platform }, "electron-cdp");
+    }
     const endpointCheck = validateElectronCdpEndpoint(
       target.cdpEndpoint ?? this.config.cdpEndpoint,
       target.safety.confirmRemote ?? this.config.confirmRemote ?? false,
@@ -400,7 +409,7 @@ export class ElectronCDPAdapter implements PlatformAdapter {
             console.warn("[ElectronCDPAdapter] Page.captureScreenshot not supported");
             return null;
           }
-          const maskLocators = (target.evidence?.screenshotMasks ?? []).map((s) => activePage.locator(s));
+          const { locators: maskLocators } = await resolveScreenshotMasks(activePage, target.evidence?.screenshotMasks);
           const buf = await activePage.screenshot({ mask: maskLocators, timeout: 2500 });
           return buf.toString("base64");
         } catch {

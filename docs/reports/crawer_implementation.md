@@ -238,11 +238,13 @@ sequenceDiagram
 
 ### 4.3 Exploration and coverage
 
-[exploration-queue.ts](src/brain/exploration-queue.ts) provides a FIFO work queue, depth limits, deduplication, rediscovery accounting, and updates for controls that become available. The actual deduplication key is **element key plus action type**. It is not a full state/action key, so the same control/action can be suppressed when encountered in a different application state.
+[exploration-queue.ts](src/brain/exploration-queue.ts) provides a bounded work queue with depth limits, rediscovery accounting, and updates for controls that become available. Safe controls are keyed by **element key, action type, and state fingerprint**. A control that becomes actionable in a new state can be explored there; a control that stayed actionable is not clicked again solely because another element changed. Login gates, form submissions, and actions classified as risky remain once per run. Newly revealed controls run before persistent controls.
+
+Before dispatching an ordinary queued action after a state change, the engine verifies either the discovered fingerprint or that the exact control is still visible and enabled. It can restore the initial state through the adapter or navigate to an allowed URL and verify again. If a menu or dialog control has disappeared, it records `NOT_TESTED` rather than replaying potentially mutating UI transitions. This is bounded state exploration, not arbitrary state reconstruction.
 
 The engine filters ignored elements and feature scope, treats owned form controls specially, and prioritizes recognized authentication gates. Web discovery includes bounded scrolling; an infinite page is not explored indefinitely.
 
-[coverage.ts](src/brain/coverage.ts) records discovered elements and final outcomes. Tested coverage includes `PASS`, `FAIL`, `FLAKY`, and `DEAD`; blocked, obscured, restore failures, and untested elements are accounted for separately. `SKIPPED` does not have its own dedicated counter branch. Coverage describes discovered UI, not all possible routes or business workflows.
+[coverage.ts](src/brain/coverage.ts) records discovered elements and final outcomes. Tested coverage includes `PASS`, `FAIL`, `FLAKY`, and `DEAD`; blocked, obscured, restore failures, and untested elements are accounted for separately. `SKIPPED` does not have its own dedicated counter branch. A later unavailable state-specific queue entry does not erase an earlier confirmed test result for the same control. Coverage describes discovered UI, not all possible routes or business workflows.
 
 ### 4.4 Safety evaluation and execution
 
@@ -319,9 +321,9 @@ Authentication-state files are intentionally sensitive. The writer applies restr
 Important privacy boundaries:
 
 - Input-response values are passed to the waiting crawl in memory; the stored request update and response event do not contain the submitted values.
-- The evidence store serializes data supplied by callers. A redaction configuration flag does not make arbitrary raw payloads safe automatically.
+- The evidence store redacts known submitted values in text records and stores request-body metadata instead of raw bodies. Arbitrary secrets that were never registered can still escape pattern-based text redaction.
 - `redactOutcomeRecord` retains the action object. Any path storing value-bearing actions needs separate scrutiny; there is no blanket guarantee that every possible custom action value is sanitized.
-- Live JPEG frames use the screencast path, not the persisted screenshot-mask pipeline. Sensitive content visible in the target may also be visible in the live monitor.
+- Web CDP live frames use a separate screencast path that now masks detected sensitive controls before emission. Unmarked sensitive pixels in canvas, images, or text may still be visible.
 - Redaction reduces exposure; it is not evidence that every third-party format or custom field is covered.
 
 ### 5.4 Dashboard deployment boundary
@@ -337,9 +339,9 @@ Changing the API host to expose it remotely does not add a user-authentication l
 | Adapter | Mechanism | Implemented scope | Main limitations |
 | --- | --- | --- | --- |
 | `cdp` | Custom Chromium DevTools Protocol client | Browser DOM/AX discovery, actions, screenshots, network/console diagnostics, live frames, navigation restoration | Chromium-oriented; custom client is not full Playwright parity |
-| `electron-cdp` | Electron renderer CDP plus optional V8 inspection | Renderer discovery/actions/diagnostics and target selection | Native menus/dialogs and IPC side effects are not fully covered; no general restoration |
-| `tauri-webview` on Windows | WebView2 CDP | Web renderer discovery/actions and evidence | Requires an available runtime/debug endpoint; native Rust IPC is outside HTTP guards |
-| `tauri-webview` on macOS | WKWebView detection | Application/runtime detection | Opening a CDP crawl session is explicitly blocked |
+| `electron-cdp` | Electron renderer CDP, or identity-gated macOS AX/Windows UIA when no endpoint is supplied | Renderer discovery with CDP, or accessible native controls with the selected fallback | Native fallback cannot inspect renderer DOM, network, or IPC; no general restoration |
+| `tauri-webview` on Windows | WebView2 CDP, or identity-gated UIA when no endpoint is supplied | Renderer discovery with CDP, or accessible native controls with UIA | Native fallback requires a matching local `.exe` and process identity; Rust IPC remains outside interception |
+| `tauri-webview` on macOS | Verified WKWebView app plus native AXUIElement fallback | Accessible native shell controls and supported AX actions | No inner WKWebView DOM, CDP network, Rust invoke guard, screenshots, or general state restoration; requires Accessibility trust |
 | `windows-uia` | C# FlaUI UIA3/UIA2 helper | Windows control discovery and supported UIA actions | Windows interactive desktop and compatible control patterns required |
 | `macos-ax` | Swift AXUIElement helper | macOS accessibility discovery/actions and screenshot support | Accessibility/Screen Recording permissions and interactive session required |
 | `java-access-bridge` | Windows JAB or macOS accessibility bridge | Supported Java UI discovery/actions | Runtime/toolkit prerequisites; no blanket coverage of custom-drawn controls |
@@ -358,13 +360,13 @@ Some compatibility-shaped APIs are placeholders. For example, context HAR routin
 
 The registered implementation is [ElectronCDPAdapter.ts](src/adapters/electron/ElectronCDPAdapter.ts). Supporting modules detect protocol capabilities, select renderer targets, manage flattened CDP sessions, and inspect a V8 endpoint separately.
 
-An Electron application must expose an appropriate debugging endpoint. Renderer DOM interaction and renderer network diagnostics do not cover every native window, operating-system file dialog, main-process operation, or `ipcRenderer` effect. The adapter reports limitations rather than claiming generic browser equivalence. The older [electron/cdp.ts](src/adapters/electron/cdp.ts) also remains in the tree; the registry identifies the actual entry point.
+An Electron application can expose a debugging endpoint for renderer inspection. With no endpoint, the registered adapter can select native AXUIElement on macOS or UIA on Windows only when a local app path and explicit process identity match. The native helper validates the attached executable again. A configured but invalid or unreachable endpoint does not silently switch to native. Renderer DOM and network diagnostics do not cover native menus, OS dialogs, main-process operations, or `ipcRenderer` effects; native fallback does not claim renderer or IPC coverage. The older [electron/cdp.ts](src/adapters/electron/cdp.ts) also remains in the tree; the registry identifies the actual entry point.
 
 ### 6.3 Tauri
 
-[tauri-adapter.ts](src/adapters/tauri/tauri-adapter.ts) selects the host bridge. The Windows bridge detects WebView2 prerequisites and attaches to an explicitly configured debugging endpoint. Enabling a debugging port in the application is a prerequisite, not something discovery can assume.
+[tauri-adapter.ts](src/adapters/tauri/tauri-adapter.ts) selects the host bridge. The Windows bridge detects WebView2 prerequisites and attaches to an explicitly configured debugging endpoint. With no endpoint, an explicit identity matching a local `.exe` enables UIA fallback. The opened session carries the native helper's actual capabilities and reports renderer and Rust bridge coverage as unavailable. A configured CDP endpoint never silently downgrades to UIA.
 
-The [macOS bridge](src/adapters/tauri/macos-webview.ts) inspects application metadata and WebKit linkage, but `openSession` throws `TAURI_MACOS_CDP_UNAVAILABLE`. A separate macOS AX crawl may inspect an application's accessible outer UI; that is not an implemented fallback inside the Tauri adapter.
+The [macOS bridge](src/adapters/tauri/macos-webview.ts) inspects application metadata and WebKit linkage, then opens the existing AXUIElement adapter only when the executable and bundle/process identity can be verified. The native helper checks the attached process again before any discovery or action. Preflight also checks helper availability and Accessibility trust. The opened session reports the helper's actual capabilities and a separate native coverage status; it does not claim WKWebView DOM, CDP network, Rust invoke, screenshot, or restoration coverage. An unavailable or mismatched target blocks the fallback.
 
 ### 6.4 Native helper transport
 
@@ -463,6 +465,7 @@ Several independent explanations are visible in the implementation:
 - Existing authentication in the operator's normal browser is not automatically copied into the crawler context.
 - Cross-origin redirects can leave allowed origins; OTP/CAPTCHA or unrecognized gates can require manual intervention.
 - An application error message can still count as an interaction reaction without proving authenticated business state. Phase 1 specifically classifies safety-blocked human-input submissions as `BLOCKED` and emits a dashboard explanation even when the page reacts with an error.
+- Phase 5 verifies interactive login against `expectedAuthenticatedSelector` when configured. A missing selector, unsupported selector check, or failed login remains `NOT_VERIFIED` even when the submit control reacted. With no configured expected result, authentication is not inferred from the reaction.
 - Bounded depth, interaction limits, deduplication, unsupported controls, or failed restoration can stop further exploration.
 
 For diagnosis, inspect the blocked-request reason, target URL, input-request state, authentication check, and observation evidence together. Increasing crawl depth alone cannot fix a denied login request.
@@ -494,17 +497,19 @@ For diagnosis, inspect the blocked-request reason, target URL, input-request sta
 
 The store creates the screenshot/body directories above, but adapters can write binary artifacts elsewhere. In particular, the web adapter writes images under `<outputDir>/evidence/<runId>/`; screenshot metadata and the manifest reference their actual paths. Copying only the manifest directory may therefore omit images.
 
-The store uses streaming file handles for JSONL data, count/size limits, and final SHA-256 hashes for recorded files. The manifest records run identity, target/configuration metadata, file references, and truncation information. A hash written at finalization is not the same as automatic integrity validation every time a run is loaded.
+The store uses streaming file handles for JSONL data, count/size limits, and final SHA-256 hashes for recorded files. The manifest records run identity, target/configuration metadata, file references, and truncation information. The finalized JSONL streams are checked against those hashes when loaded.
 
-Not every declared stream is populated by the main crawler. In particular, raw-CDP, normalized-event, and correlation writer methods exist without corresponding normal production call sites. An empty file can represent an unconnected capture path rather than an application with no events.
+Phase 2 connects normalized console and network diagnostics and action-attributed signals to the JSONL store. Correlation records link action signals to their actions. Blocked requests remain in network evidence with a `blocked-by-policy` classification. The store redacts structured JSONL values before hashing and writing. Integration tests verify counts, hashes, correlations, and absence of the fixture password. A bounded subset of raw CDP network and navigation metadata is captured before first navigation, with bodies, headers, and credential values excluded. The manifest records its count and hash, and reports when the 5000-event cap is reached. This is a metadata subset, not a complete protocol dump. An empty stream must not be interpreted as proof that no event occurred.
 
-The evidence loader accepts a run directory or locates an immediate run subdirectory. Missing/unreadable JSONL streams can become empty arrays. That makes consumers tolerant of incomplete runs, but it can also conceal corruption unless the manifest and limitations are checked.
+The evidence loader accepts a run directory or locates an immediate run subdirectory. Finalized JSONL streams must be readable and valid; corrupt records now raise an error. The dashboard reads incrementally written evidence only while the manifest is absent. Finalized JSONL file counts and hashes are verified when evidence is loaded; altered valid JSON and malformed JSON both fail closed. Screenshot binaries are also checked against manifest hashes before finalized evidence is returned.
 
 ### 8.2 Screenshots
 
 The web adapter has its own capture path with screenshot metadata, hashes, masks, and evidence references. [screenshot.ts](src/evidence/screenshot.ts) also supplies a reusable screenshot engine with before/after/error/region/diff helpers, but its existence does not mean every adapter or crawl path uses that engine.
 
 The screenshot gallery and comparison viewer consume stored evidence. Live frames follow the separate, volatile path described above. Capturing a screenshot is dependent on adapter support and, for native systems, host permissions.
+
+Phase 5 accepts an optional `visualBaselinePath` in CLI evidence settings or dashboard capture settings. When a redacted initial PNG screenshot is available, the crawler compares it with the configured PNG using fixed channel and changed-pixel thresholds. A difference becomes an advisory `visual-regression` finding linked to `evidence/visual-comparison.json`, which records both file paths and SHA-256 hashes, dimensions, thresholds, counts, and changed bounds. The original baseline file remains at its configured path, so retain it to reproduce the comparison. Missing files, incompatible dimensions, non-PNG capture, and absent screenshot capability are reported as limitations. The baseline should be from the same page, viewport, and redaction policy; pixel changes alone do not prove an application defect.
 
 ### 8.3 Network and runtime diagnostics
 
@@ -548,21 +553,29 @@ The analysis API supports confidence filtering, enabled/disabled rules, deduplic
 
 [baseline.ts](src/brain/baseline.ts) builds stable finding signatures from canonical, redacted content, excluding volatile timestamps. Weak identity produces review requirements. A missing prior finding becomes a fixed candidate only when the current run completed and the relevant element was actually tested; absence from an incomplete crawl is not proof of a fix.
 
-The L1-to-report merge uses a separate ID construction involving rule IDs and generated analysis identifiers. It is not identical to the canonical `find_` identity path; ordering changes may affect those identities. Cross-run comparison should account for this distinction.
+Phase 6 uses [diagnosis.ts](src/brain/diagnosis.ts) to convert Level 1 findings through the same canonical `find_` identity path in live crawls, saved-evidence analysis, and report reconstruction. The identity excludes per-run action/diagnostic IDs, URL query strings, and repeated-occurrence counts. Findings with the same identity in one result merge their evidence references and reproduction paths. A changed rule title, endpoint path, or target identity can still change the finding ID.
+
+Each current finding carries a failure class (`application`, `automation`, `environment`, or `inconclusive`), certainty (`observed`, `likely`, or `hypothesis`), recorded facts, and explicitly qualified explanations. An HTTP or UI signal with unknown ownership remains inconclusive; attribution confidence and independent reproduction are separate fields. Legacy reports without these fields receive a conservative projection when rendered or served through the dashboard.
 
 Dashboard triage updates are persisted independently from the original report. Marking a finding's workflow status does not rewrite the underlying evidence or turn an inferred explanation into an observation.
 
 ### 9.3 Enrichment and external LLMs
 
-[deterministic.ts](src/enrichment/deterministic.ts) groups findings and produces explanation/remediation/reproduction material without an external provider. [external.ts](src/enrichment/external.ts) supports an OpenAI-compatible chat-completions provider using redacted, compact report material and validates returned structure/known finding references.
+[deterministic.ts](src/enrichment/deterministic.ts) groups findings and produces explanation/remediation/reproduction material without an external provider. [external.ts](src/enrichment/external.ts) supports an OpenAI-compatible chat-completions provider. Its outbound package contains generated finding/evidence aliases and closed-set classification values; raw target URLs, screenshots, DOM, network bodies, finding titles, and error text are excluded. The provider enforces a 50-finding limit, configured byte and time limits, response size limits, and rejection of unknown finding or evidence aliases.
 
 Enrichment does not authorize UI actions or replace the authoritative report. It is an additional interpretation layer. Screenshot/DOM/network-sharing flags declared in configuration are not evidence that all those payload paths are implemented.
 
-The dashboard's L2 checkbox is stored in configuration but does not make `runCrawl` invoke external enrichment automatically. The CLI has explicit analysis/enrichment commands. There is also an environment-variable mismatch: the analyze command recognizes `DP_CRAWLER_LLM_API_KEY`, while the default provider reads `OPENAI_API_KEY`; using only the former is not a reliable provider configuration.
+The dashboard's L2 setting and CLI crawl profiles now invoke [orchestrator.ts](src/enrichment/orchestrator.ts) after a crawl that was not blocked. The preset carries provider, model, optional HTTPS endpoint, key environment-variable name, byte budget, and timeout. External keys stay in the process environment, never in the preset. Successful advisory output is stored separately in `report.enriched.json` and `bugs.enriched.md`; every eligible enabled run records `report.enrichment-status.json`. Provider errors leave the Level 1 report and crawl result usable and appear as a failed advisory status in Findings. Worker artifacts are transferred and checked against the authoritative report before presentation. The saved-evidence `analyze` command also preserves Level 1 output if external enrichment fails and selects the configured key variable correctly.
+
+The external package deliberately omits arbitrary diagnostic prose, so provider suggestions have limited context and must be treated as hypotheses. Screenshot, DOM, and network-body sharing remain unsupported even when legacy sharing flags are present; the run records that limitation.
+
+For OpenRouter's free route, set `OPENROUTER_API_KEY` in the environment of the API process or remote worker, then select **OpenRouter free** in New Crawl. This sets model `openrouter/free` and uses `https://openrouter.ai/api/v1/chat/completions`. A pinned model ID ending in `:free` is also accepted; billable model IDs and custom endpoints are rejected for this provider. The key is never saved in a crawl preset. A crawl with no Level 1 findings records a skipped Level 2 status; a missing key, rate limit, malformed model reply, or provider outage records a failed advisory status while retaining Level 1 results. The separate CLI command also accepts `dpcrawl enrich report.json --provider openrouter-free`. Free model availability and rate limits are set by OpenRouter and can change.
 
 ### 9.4 Reports
 
 [src/brain/report/](src/brain/report/) renders JSON, HTML, and Markdown. JSON preserves the structured result; the human-readable renderers show coverage, findings, evidence, and limitations with escaped content.
+
+All three current report formats and the findings API carry the same finding ID, failure class, certainty, and direct evidence references. The dashboard no longer generates unsupported impact or root-cause claims from severity alone. The remote-worker artifact transfer rebases every file-path evidence reference in the finding, including additional references.
 
 The CLI report command can use a saved report or reconstruct one from evidence. Reconstruction is lossy: fallback coverage/completion/safety fields are synthesized because the original engine result is missing. A reconstructed report should not be treated as proof that a fully protected crawl completed successfully.
 
@@ -789,12 +802,12 @@ There are two worker implementations:
 
 | Worker | What actually executes |
 | --- | --- |
-| [Node local worker](src/dashboard/worker/local-worker.ts) | Registers, probes host capabilities, sends heartbeat/polls every five seconds, and immediately marks an assigned job completed |
+| [Node local worker](src/dashboard/worker/local-worker.ts) | Registers, probes host capabilities, polls for saved project presets, runs `runCrawl` on its host, relays progress and input requests, and uploads report/evidence artifacts for server verification |
 | [Windows worker](native/windows-worker/) | Registers/authenticates and performs helper/desktop capability work; job execution does not run the full crawler and stream its artifacts |
 
-The Node worker does **not** invoke `runCrawl` after receiving a job. Its completion reason says it executed on the worker, which is stronger than what the implementation performs. A completed worker-job record must not be treated as evidence of a completed UI crawl.
+The server rejects a worker's completion claim until the uploaded run manifest, evidence streams, screenshot hashes, report target, and configuration hash verify. Worker loss marks the job `unknown` and its crawl session `interrupted`; no action is replayed. Queued remote jobs survive a dashboard restart and can be assigned when a compatible worker connects.
 
-The normal dashboard crawl manager invokes the local engine directly. Remote execution, artifact upload, event relay, cancellation propagation, and crash recovery across a worker fleet remain integration work. The infrastructure is useful groundwork, but distributed crawling is not complete.
+The normal dashboard crawl manager still runs local dashboard crawls directly. The Node worker path now executes actual remote crawls. The separate native Windows helper worker does not implement the same full run/artifact protocol; fleet wide scheduling, durable artifact retry, and multi process storage coordination remain limitations.
 
 ## 15. Tests, CI, and verification
 
@@ -819,19 +832,20 @@ Native integration coverage depends on platform, installed runtimes, desktop sta
 
 [.github/workflows/](.github/workflows/) contains web, macOS, Windows, and opt-in interactive Windows workflows. They provision appropriate Node/browser/.NET/Java/Swift dependencies, build fixtures/helpers, and run the relevant test groups. Interactive Windows validation uses a suitable self-hosted desktop environment; ordinary headless runners cannot prove unlocked desktop automation.
 
-### 15.3 Verification performed for this documentation review
+### 15.3 Verification performed for the review and Phase 1
 
-The following commands were actually run against the existing installed dependencies during this review:
+Phase 1 was verified on the macOS development host with the existing installed dependencies:
 
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | Passed; root strict TypeScript check |
-| `npm test` | **34 test files, 119 tests passed** |
-| `npm --prefix dashboard test` | **5 test files, 12 tests passed** |
+| `npm run build` | Passed; ESM bundles and declarations |
+| `npm test` | **37 test files, 137 tests passed**; includes real Chromium auth capture/replay, controlled login, denied-request, native-adapter, and safety regressions |
+| `npm --prefix dashboard test` | **6 test files, 14 tests passed** |
+| `npm --prefix dashboard run build` | Passed; frontend TypeScript and production Vite build |
+| `npm --prefix dashboard run e2e -- --project=chromium phase1-policy.spec.ts dashboard.spec.ts --workers=1 --retries=0` | **7 passed**; real dashboard crawl, authentication/HTTP policy UI in dark/light at 1440/1280/1024, screenshots, and axe serious/critical checks |
 
-Commands were executed through the repository-required `rtk proxy` wrapper. `pnpm` was unavailable in the active shell, so npm invoked the existing package scripts; dependency installation or lockfiles were not changed.
-
-This documentation pass did not rerun production builds, the Playwright visual/axe suite, or every native platform's interactive checks. Existing tests and prior artifacts are not presented as fresh verification of those environments. This file records source-review findings; it does not silently fix the limitations it identifies.
+Commands used the required `rtk proxy` wrapper. `pnpm` was unavailable in the active shell, so npm invoked the installed package scripts without changing dependencies or lockfiles. These results verify the exercised macOS/Chromium paths; Windows native automation and a real external application login were not exercised in this run.
 
 ## 16. Known limitations and implementation gaps
 
@@ -848,17 +862,17 @@ The following are specific observations from the reviewed source. Some are expli
 | Interactive auth capture | Fixed in Phase 1; capture and origin-scoped replay tested with real Chromium | Actual account validity still depends on the target and configured authenticated selector |
 | CDP compatibility methods | Cookie/local/session-storage round-trip is verified; some other context APIs remain incomplete | Playwright-shaped methods do not guarantee equivalent functionality |
 | Trace artifacts | Earlier implementation work added a real bounded CDP JSON stream export, exercised by the auth regression test | Complete evidence-pipeline wiring remains Phase 2; this is not a Playwright trace ZIP |
-| Worker execution | Node worker acknowledges jobs without calling the crawler; Windows worker is not a complete crawl runner | Fleet job completion is not evidence of actual distributed crawling |
-| macOS Tauri | Session open explicitly throws `TAURI_MACOS_CDP_UNAVAILABLE` | Detection support must not be advertised as renderer automation support |
+| Worker execution | Assigned workers now call the crawler locally, stream selected progress/input events, upload report and evidence artifacts, and require manifest/hash verification before completion | Each artifact is limited to 64 MiB; remote worker connections require HTTPS; saved auth paths and token environment variables must exist on the worker host |
+| macOS Tauri | Verified native AXUIElement fallback can inspect accessible shell controls | No WKWebView renderer automation or Rust invoke interception; Accessibility trust and a matching process are required |
 | Pause/resume | API returns 501 | Only cooperative cancellation is implemented |
-| Recovery | Active state and pending input promises are in memory | Restart does not resume interrupted crawling or input waits |
+| Recovery | Startup reconciles queued/active sessions as `interrupted`, cancels orphaned input requests, and reads the last durable action dispatch checkpoint | Browser state and pending input values are not restored; actions, including login and mutations, are never replayed automatically |
 | Target-window notifications | Input UI exists in dashboard components | Operator watching only the target does not receive the dashboard modal there |
-| Live-frame privacy | Screencast frames bypass persisted screenshot masks | Sensitive target content may appear in the monitor |
-| Evidence streams | Raw/normalized/correlation writer APIs are not fully wired into the main crawl | Available files/schema do not imply complete event evidence |
+| Live-frame privacy | Interactive-input sessions, explicit-mask sessions, and sessions with screenshots disabled suppress volatile frames; the web CDP adapter pixel-masks detected sensitive elements in other live frames | Unmarked sensitive text elsewhere in the viewport cannot be identified reliably without additional detection; do not treat these previews as safe for unrestricted sharing |
+| Evidence streams | Phase 2 wires normalized diagnostics, action correlations, and bounded body-free CDP network/navigation metadata | Raw metadata is a selected subset; complete protocol payload export remains unavailable by design |
 | Network timing | Diagnostic conversion cannot populate all modeled timing fields | Full waterfall fidelity is unavailable for some runs/adapters |
-| Exploration deduplication | Key is element plus action, not state plus element plus action | Repeated controls in different states may not be explored again |
+| Exploration scheduling | Newly actionable controls are explored in their discovered state; persistent controls are not clicked again for every UI change | A disappeared menu/dialog state may remain `NOT_TESTED` if it cannot be safely restored |
 | State restoration | Web return-to-entry is not data rollback; many adapters do not restore | Actions can leave persistent effects or make later exploration incomplete |
-| L1 finding identity | Merged analysis IDs use a different construction from canonical baseline IDs | Stability across ordering changes requires additional attention |
+| L1 finding identity | Canonical IDs are stable for the same rule/title/target, excluding volatile action IDs, query strings, and occurrence counts | A changed diagnostic title or endpoint path can legitimately create a new identity |
 | Reconstructed reports | Fallback fields are synthesized from incomplete artifacts | Reconstruction cannot establish original coverage/safety/completion guarantees |
 | L2 configuration | Dashboard does not automatically run enrichment; key/config wiring is incomplete | Enabling a setting is not proof that external analysis ran |
 | Settings profiles/webhooks | UI collections are in memory; backend delivery/persistence is absent | These are not durable profiles or working webhook integrations |
@@ -867,7 +881,41 @@ The following are specific observations from the reviewed source. Some are expli
 | Dashboard security | No human-user auth/RBAC/tenancy | Current local operator boundary must not be mistaken for hosted-service security |
 | Vision/toolchain support | OCR/diff/probe utilities exist without universal execution wiring | The crawler is not a general image-driven agent |
 
-Phase 1 repairs the core safety/authentication/platform mapping and controlled login path. Remaining work includes complete capture/limit wiring, business-outcome validation, evidence/recovery guarantees, and actual remote-worker crawling. State-aware re-dispatch is deliberately deferred until restoration-aware scheduling is implemented: the preliminary change regressed nested menus and was removed without weakening the tests.
+Phase 1 repaired core safety, authentication, platform mapping, and controlled login. Phase 2 added bounded evidence capture and verification. Phase 3 added bounded state-aware exploration with safe restoration checks. Phase 4 added explicit post-action expected-result checks. Phase 5 added interruption reconciliation and durable dispatch checkpoints. Phase 6 connected the Node worker to real crawl execution and verified artifact transfer. Remaining limits are listed above.
+
+### Privacy and redaction follow-up against the agreed nine-phase plan
+
+The web CDP screenshot method now applies opaque pixel masks to matched sensitive controls, including password and configured mask selectors. Invalid or unresolved mask selectors block capture. When a matched mask is present, PNG is used even if JPEG was requested, and the metadata reports the actual format. The same rule applies to the basic screenshot path and to the volatile live-frame path. Disabling screenshot capture also disables live-frame emission.
+
+Submitted interactive-input values are kept in memory for the current crawl and removed from subsequent dashboard events, persisted text evidence, and the returned report. Further screenshots are suppressed after a non-empty interactive value is submitted because the target could echo it outside a maskable control. Request bodies are represented only by redaction and size metadata; sensitive header names are redacted even when their values do not match a token pattern. Tests exercise a seeded password in a plain console message, saved artifacts, reports, screenshot pixels, live-frame pixels, and invalid masks.
+
+Electron renderer and Windows Tauri WebView captures now use the same validated DOM mask resolver as web CDP. The macOS AX, Windows UIA, and Java native helpers have no verified masking contract, so their adapter sessions advertise screenshots as unsupported, refuse helper PNG capture, and report the limitation in the crawl result. The external enrichment provider now sends only generated finding aliases and validated category/severity values; arbitrary finding text and target IDs from independently supplied reports cannot cross that boundary.
+
+Under the agreed nine-phase plan, Phase 3's supported capture and external-sharing paths now have a fail-closed policy. Native screenshot capture remains unavailable until equivalent masking is implemented and tested on the corresponding host OS. CDP selector masks are not a general visual-secret detector: arbitrary text drawn in canvas, images, or unmarked page regions may remain visible. Operators should disable screenshot capture for targets that display such content; live frames then stop too. Platform-specific screenshot verification on Windows and native macOS remains a release-validation limitation.
+
+### Exploration and state handling against the agreed nine-phase plan
+
+The queue identifies safe actions by control, action, and state fingerprint, while login gates, form submissions, and risky actions remain once per run. A hidden gate removed from the queue can be reconsidered when it becomes actionable; no action was dispatched in the hidden state. Web state fingerprints include closed-set selected, expanded, checked, and pressed flags, so tabs and dialogs can change state without changing their control IDs. Newly revealed controls are prioritized. The crawler verifies stale queued controls and tries adapter restoration followed by allowed URL navigation when needed; failed recovery is recorded as `RESTORE_FAILED` rather than silently treating the action as tested.
+
+`maxDepth`, `maxPages`, `maxInteractions`, `maxRunMinutes`, and per-state rediscovery bounds are enforced in the engine. The dashboard and remote worker both pass `maxPages`; CLI profiles default it to 50. Newly discovered controls beyond a page or depth bound receive `NOT_TESTED`, and the run reports `LIMIT_REACHED`. A rediscovery guard records a limitation; it marks the run `LIMIT_REACHED` only if it leaves new controls unexplored. Tests cover tab/dialog rediscovery, hidden login gates, navigation, failed restoration, and each newly wired bound. State restoration remains adapter-dependent; the crawler does not replay prior consequential UI actions to reconstruct a page.
+
+### 16.1 Configured expected workflow results
+
+A crawl profile can specify `successCriteria` for an action key copied from an earlier report. Each rule requires an expected URL path, a visible `data-testid`, or an explicit selected/expanded/checked/pressed state marker. Supplied checks are combined:
+
+```json
+{
+  "successCriteria": [
+    {
+      "actionKey": "el_0123456789abcdef",
+      "expectedPath": "/dashboard",
+      "expectedVisibleTestId": "dashboard-home"
+    }
+  ]
+}
+```
+
+The rule belongs at the profile root in CLI JSON, or in the New Crawl review step in the dashboard. Every supplied check must match the state discovered after that action; URL path checks also require the target's HTTP origin. `VERIFIED` means those explicit observations matched; `NOT_VERIFIED` means they did not or discovery failed; `NOT_CONFIGURED` means no rule was supplied. These statuses are separate from `PASS`, which still means the UI reacted. Rules whose action was never completed appear as report limitations. A matching URL and visible element do not prove unseen backend effects or account permissions. Form fields filled without a submit control are `NOT_TESTED`, not a verified submission.
 
 ## 17. Build and run instructions
 
@@ -968,9 +1016,14 @@ rtk proxy pnpm dashboard:e2e
 | `DPCRAWL_SERVER_URL` | Server used by the Node worker |
 | `DPCRAWL_WORKER_NAME` | Node worker display name |
 | `OPENAI_API_KEY` | Default external enrichment provider credential |
+| `DP_CRAWLER_LLM_API_KEY` | Alternative external enrichment credential when selected or when `OPENAI_API_KEY` is absent |
+| `OPENROUTER_API_KEY` | OpenRouter free-route credential, set on the machine executing enrichment |
+| `DPCRAWL_LLM_ENDPOINT` | Optional OpenAI-compatible HTTPS endpoint (loopback HTTP is allowed for local testing) |
 | Profile-selected token environment variable | API-token authentication for a target |
 
-Starting `pnpm worker:start` starts the current registration/heartbeat worker implementation; it does not complete the missing remote-crawl execution integration.
+Starting `pnpm worker:start` starts the Node worker that executes assigned saved presets. Set `DPCRAWL_SERVER_URL` for a non-default dashboard API; a remote host requires HTTPS and matching `DPCRAWL_WORKER_ENROLLMENT_TOKEN` on the API and worker. The worker host must have the target adapter and any referenced auth files or token environment variables available locally.
+
+The repository root now has `.env.example`. Copy it to `.env` on each machine that needs a key, then set `OPENROUTER_API_KEY` there. `.env` is ignored by Git. `pnpm api:dev` and `pnpm worker:start` load that file at process startup with Node 24's `--env-file-if-exists`; restart after changing it. The dashboard frontend never receives the key. A direct CLI invocation must use `node --env-file=.env dist/cli.js ...` or an already exported environment variable.
 
 ## 18. Extension points and maintenance guide
 

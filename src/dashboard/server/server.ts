@@ -1,5 +1,5 @@
 import type { DashboardEventEnvelope } from "../shared/types.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -9,7 +9,7 @@ import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance } from "fastify";
-import { ZodError } from "zod";
+import { z, ZodError } from "zod";
 import { runCompareCommand } from "../../commands/compare.js";
 import { TOOL_VERSION } from "../../brain/crawler.js";
 import { redactText } from "../../brain/redact.js";
@@ -48,8 +48,10 @@ import { DashboardEventManager } from "./event-manager.js";
 import { analyzeGitImpact, GitImpactError } from "./git-impact.js";
 import { EvidenceAccessService } from "./evidence-service.js";
 import { ReportAccessService } from "./report-service.js";
+import { recoverInterruptedSessions } from "./recovery.js";
 import { DashboardStorage } from "./storage.js";
 import { WorkerManager } from "./worker-manager.js";
+import { saveWorkerArtifact, verifyWorkerArtifacts } from "./worker-artifacts.js";
 
 function ok<T>(data: T): ApiSuccessResponse<T> {
   return {
@@ -103,16 +105,22 @@ export async function createDashboardServer(options?: {
   workerManager: WorkerManager;
 }> {
   const app = Fastify({ logger: false });
+  app.addContentTypeParser("application/octet-stream", { parseAs: "buffer", bodyLimit: 64 * 1024 * 1024 }, (_req, body, done) => {
+    done(null, body);
+  });
   const storage = new DashboardStorage(options?.dataDir);
   await storage.init();
+  await recoverInterruptedSessions(storage);
 
   const eventManager = new DashboardEventManager(storage);
   const crawlManager = new CrawlJobManager(storage, eventManager);
   const workerManager = new WorkerManager(storage, {
+    onSessionInterrupted: (sessionId) => crawlManager.cleanupRemoteInputs(sessionId),
     ...(options?.workerHeartbeatTimeoutMs !== undefined
       ? { heartbeatTimeoutMs: options.workerHeartbeatTimeoutMs }
       : {}),
   });
+  await workerManager.recoverInterruptedJobs();
   const evidenceService = new EvidenceAccessService(storage);
   const reportService = new ReportAccessService(storage);
   const serverStartedAt = Date.now();
@@ -332,6 +340,14 @@ export async function createDashboardServer(options?: {
 
   app.post("/api/crawls/:id/cancel", async (req, reply) => {
     const { id } = req.params as { id: string };
+    const remoteJob = (await storage.listWorkerJobs()).find((item) => item.sessionId === id &&
+      ["queued", "assigned", "running", "cancelling"].includes(item.state));
+    if (remoteJob) {
+      await workerManager.requestCancellation(remoteJob.id);
+      await crawlManager.requestRemoteCancellation(id);
+      const session = (await storage.listSessions()).find((item) => item.id === id);
+      return ok(session);
+    }
     const updated = await crawlManager.cancelCrawl(id);
     if (!updated) return reply.status(404).send(fail("NOT_FOUND", `Crawl session "${id}" not found.`));
     return ok(updated);
@@ -744,6 +760,16 @@ export async function createDashboardServer(options?: {
   });
 
   app.post("/api/workers/register", async (req, reply) => {
+    const localPeer = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.ip);
+    const expected = process.env.DPCRAWL_WORKER_ENROLLMENT_TOKEN;
+    if (expected || !localPeer) {
+      const supplied = req.headers["x-worker-enrollment"];
+      const expectedHash = expected ? createHash("sha256").update(expected).digest() : null;
+      const suppliedHash = typeof supplied === "string" ? createHash("sha256").update(supplied).digest() : null;
+      if (!expectedHash || !suppliedHash || !timingSafeEqual(expectedHash, suppliedHash)) {
+        return reply.status(401).send(fail("UNAUTHORIZED", "Worker registration requires a valid enrollment token."));
+      }
+    }
     const parsed = RegisterWorkerSchema.parse(req.body);
     const { worker, token } = await workerManager.registerWorker(parsed);
     return reply.status(201).send(ok({ worker, token }));
@@ -784,7 +810,22 @@ export async function createDashboardServer(options?: {
 
   app.post("/api/worker-jobs", async (req, reply) => {
     const parsed = EnqueueWorkerJobSchema.parse(req.body);
-    const job = await workerManager.enqueueJob(parsed);
+    const project = (await storage.listProjects()).find((item) => item.id === parsed.projectId);
+    if (!project) return reply.status(404).send(fail("NOT_FOUND", `Project "${parsed.projectId}" not found.`));
+    const preset = project.presets.find((item) => item.id === parsed.presetId);
+    if (!preset) return reply.status(404).send(fail("NOT_FOUND", `Preset "${parsed.presetId}" not found.`));
+    if (preset.target.adapter !== parsed.requiredAdapter || project.adapter !== parsed.requiredAdapter) {
+      return reply.status(400).send(fail("ADAPTER_MISMATCH", "Job adapter must match the selected project and preset."));
+    }
+    let session;
+    try {
+      session = await crawlManager.launchCrawl({
+        project, config: preset, confirmedElevated: parsed.confirmedElevated, deferExecution: true,
+      });
+    } catch (error) {
+      return reply.status(400).send(fail("CRAWL_CONFIGURATION", error instanceof Error ? error.message : "Invalid crawl configuration."));
+    }
+    const job = await workerManager.enqueueJob({ ...parsed, sessionId: session.id });
     return reply.status(201).send(ok(job));
   });
 
@@ -795,7 +836,95 @@ export async function createDashboardServer(options?: {
       return reply.status(401).send(fail("UNAUTHORIZED", "Invalid or revoked worker token."));
     }
     const job = await workerManager.pollAssignedJob(workerId);
-    return ok({ job });
+    let session = job?.sessionId
+      ? (await storage.listSessions()).find((item) => item.id === job.sessionId) ?? null
+      : null;
+    if (job && session) {
+      const sessionId = session.id;
+      await crawlManager.startRemoteCrawl(sessionId);
+      session = (await storage.listSessions()).find((item) => item.id === sessionId) ?? null;
+    }
+    return ok({ job, session });
+  });
+
+  app.get("/api/worker-jobs/:jobId/status", async (req, reply) => {
+    const { jobId } = req.params as { jobId: string };
+    const workerId = (req.headers["x-worker-id"] as string | undefined) ?? "";
+    if (!await workerManager.authenticateWorker(workerId, req.headers.authorization)) {
+      return reply.status(401).send(fail("UNAUTHORIZED", "Invalid or revoked worker token."));
+    }
+    const job = (await storage.listWorkerJobs()).find((item) => item.id === jobId && item.assignedWorkerId === workerId);
+    if (!job) return reply.status(404).send(fail("NOT_FOUND", "Worker job not found."));
+    return ok({ state: job.state });
+  });
+
+  app.post("/api/worker-jobs/:jobId/events", async (req, reply) => {
+    const { jobId } = req.params as { jobId: string };
+    const workerId = (req.headers["x-worker-id"] as string | undefined) ?? "";
+    if (!await workerManager.authenticateWorker(workerId, req.headers.authorization)) {
+      return reply.status(401).send(fail("UNAUTHORIZED", "Invalid or revoked worker token."));
+    }
+    const job = (await storage.listWorkerJobs()).find((item) => item.id === jobId && item.assignedWorkerId === workerId && ["running", "cancelling"].includes(item.state));
+    if (!job?.sessionId) return reply.status(404).send(fail("NOT_FOUND", "Active worker job not found."));
+    const event = z.object({
+      type: z.enum(["page.discovered", "interaction.started", "interaction.completed", "crawl.progress", "finding.detected", "screenshot.captured", "analysis.completed"]),
+      level: z.enum(["debug", "info", "warn", "error"]),
+      category: z.enum(["navigation", "console", "network", "input", "evidence", "screenshot", "lifecycle", "interaction", "finding", "analysis"]),
+      message: z.string().max(2000),
+      payload: z.record(z.string(), z.unknown()).default({}),
+    }).parse(req.body);
+    await crawlManager.recordRemoteEvent(job.sessionId, event);
+    return ok({ accepted: true });
+  });
+
+  app.post("/api/worker-jobs/:jobId/input", async (req, reply) => {
+    const { jobId } = req.params as { jobId: string };
+    const workerId = (req.headers["x-worker-id"] as string | undefined) ?? "";
+    if (!await workerManager.authenticateWorker(workerId, req.headers.authorization)) {
+      return reply.status(401).send(fail("UNAUTHORIZED", "Invalid or revoked worker token."));
+    }
+    const job = (await storage.listWorkerJobs()).find((item) => item.id === jobId && item.assignedWorkerId === workerId && item.state === "running");
+    if (!job?.sessionId) return reply.status(404).send(fail("NOT_FOUND", "Active worker job not found."));
+    const request = InputRequestSchema.parse(req.body);
+    if (request.sessionId !== job.sessionId || request.values) {
+      return reply.status(400).send(fail("INVALID_INPUT", "Input request must match the assigned session and contain no values."));
+    }
+    try {
+      return ok(await crawlManager.requestRemoteInput(job.sessionId, request));
+    } catch (error) {
+      return reply.status(409).send(fail("INPUT_UNAVAILABLE", error instanceof Error ? error.message : "Input request ended."));
+    }
+  });
+
+  app.delete("/api/worker-jobs/:jobId/input/:requestId", async (req, reply) => {
+    const { jobId, requestId } = req.params as { jobId: string; requestId: string };
+    const workerId = (req.headers["x-worker-id"] as string | undefined) ?? "";
+    if (!await workerManager.authenticateWorker(workerId, req.headers.authorization)) {
+      return reply.status(401).send(fail("UNAUTHORIZED", "Invalid or revoked worker token."));
+    }
+    const job = (await storage.listWorkerJobs()).find((item) => item.id === jobId && item.assignedWorkerId === workerId);
+    if (!job?.sessionId) return reply.status(404).send(fail("NOT_FOUND", "Worker job not found."));
+    await crawlManager.cancelRemoteInput(job.sessionId, requestId);
+    return ok({ cancelled: true });
+  });
+
+  app.post("/api/worker-jobs/:jobId/artifacts", { bodyLimit: 64 * 1024 * 1024 }, async (req, reply) => {
+    const { jobId } = req.params as { jobId: string };
+    const workerId = (req.headers["x-worker-id"] as string | undefined) ?? "";
+    if (!await workerManager.authenticateWorker(workerId, req.headers.authorization)) {
+      return reply.status(401).send(fail("UNAUTHORIZED", "Invalid or revoked worker token."));
+    }
+    const job = (await storage.listWorkerJobs()).find((item) => item.id === jobId && item.assignedWorkerId === workerId && ["running", "cancelling"].includes(item.state));
+    const session = job?.sessionId ? (await storage.listSessions()).find((item) => item.id === job.sessionId) : undefined;
+    if (!session) return reply.status(404).send(fail("NOT_FOUND", "Active worker session not found."));
+    const relativePath = z.string().min(1).max(250).parse((req.query as { path?: string }).path);
+    if (!Buffer.isBuffer(req.body)) return reply.status(415).send(fail("INVALID_ARTIFACT", "Expected binary artifact bytes."));
+    try {
+      await saveWorkerArtifact(session, relativePath, req.body);
+    } catch (error) {
+      return reply.status(400).send(fail("INVALID_ARTIFACT", error instanceof Error ? error.message : "Invalid artifact."));
+    }
+    return ok({ stored: true });
   });
 
   app.post("/api/worker-jobs/:jobId/complete", async (req, reply) => {
@@ -806,8 +935,26 @@ export async function createDashboardServer(options?: {
       return reply.status(401).send(fail("UNAUTHORIZED", "Invalid or revoked worker token."));
     }
     const parsed = CompleteWorkerJobSchema.parse(req.body);
+    const job = (await storage.listWorkerJobs()).find((item) => item.id === jobId && item.assignedWorkerId === workerId && ["running", "cancelling"].includes(item.state));
+    if (!job?.sessionId) return reply.status(404).send(fail("NOT_FOUND", `Active worker job "${jobId}" not found.`));
+    const session = (await storage.listSessions()).find((item) => item.id === job.sessionId);
+    if (!session) return reply.status(404).send(fail("NOT_FOUND", "Worker session not found."));
+    if (job.state === "cancelling" && parsed.state === "completed") {
+      return reply.status(409).send(fail("CANCEL_REQUESTED", "Worker must acknowledge cancellation."));
+    }
+    if (parsed.state === "completed") {
+      try {
+        const verified = await verifyWorkerArtifacts(session);
+        await crawlManager.completeRemoteCrawl(session.id, verified.report, verified.screenshotCount);
+      } catch (error) {
+        return reply.status(409).send(fail("EVIDENCE_NOT_VERIFIED", error instanceof Error ? error.message : "Worker evidence could not be verified."));
+      }
+    } else {
+      await crawlManager.failRemoteCrawl(session.id, parsed.state, redactText(parsed.reason ?? `Worker job ${parsed.state}.`));
+    }
     const updated = await workerManager.completeJob(jobId, workerId, parsed);
     if (!updated) return reply.status(404).send(fail("NOT_FOUND", `Worker job "${jobId}" not found.`));
+    await crawlManager.cleanupRemoteInputs(session.id);
     return ok(updated);
   });
 

@@ -5,6 +5,7 @@ import { CDPBrowser } from "../web/cdp/browser.js";
 import { CDPSession } from "../web/cdp/connection.js";
 import type { Browser, BrowserContext, Page } from "../web/cdp/types.js";
 import { CDPPage } from "../web/cdp/page.js";
+import { resolveScreenshotMasks } from "../web/screenshot-masks.js";
 
 // Type helper to bypass exactOptionalPropertyTypes
 type UnknownTo<T> = unknown extends T ? never : T;
@@ -412,7 +413,7 @@ export class ElectronCdpAdapter implements PlatformAdapter {
             return null;
           }
           try {
-            const maskLocators = (target.evidence?.screenshotMasks ?? []).map((s) => activePage.locator(s));
+            const { locators: maskLocators } = await resolveScreenshotMasks(activePage, target.evidence?.screenshotMasks);
             const buf = await activePage.screenshot({ mask: maskLocators, timeout: 2500 });
             PNG.sync.read(buf);
             mkdirSync(evidenceRunDir, { recursive: true });

@@ -22,13 +22,18 @@ const PREFIXED_TOKEN_PATTERN = /\b(sk_live|sk_test|pk_live|pk_test|ghp|gho|ghu|x
 const AWS_KEY_PATTERN = /\bAKIA[0-9A-Z]{16}\b/g;
 const PEM_KEY_PATTERN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g;
 const QUERY_STRING_PATTERN = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s?#]+)\?[^\s#]+/gi;
+const SENSITIVE_KEY_PATTERN = /(?:^|[-_])(?:password|passwd|pwd|secret|token|auth|authorization|cookie|session|credential|api[-_]?key|set[-_]?cookie)(?:$|[-_])|^(?:accessToken|refreshToken|postData|requestBody|responseBody)$/i;
 
 /**
  * Redacts sensitive tokens, credentials, PII, and query strings from free text
  * before persistence in logs, findings, or reports.
  */
-export function redactText(input: string): string {
-  return input
+export function redactText(input: string, knownSecrets: readonly string[] = []): string {
+  let safe = input;
+  for (const secret of knownSecrets) {
+    if (secret.length >= 3) safe = safe.split(secret).join("[REDACTED]");
+  }
+  return safe
     .replace(PEM_KEY_PATTERN, "[REDACTED_PRIVATE_KEY]")
     .replace(JWT_PATTERN, "[REDACTED_JWT]")
     .replace(BEARER_PATTERN, "$1 [REDACTED_TOKEN]")
@@ -59,13 +64,13 @@ export function redactAction(action: UIAction): UIAction {
 }
 
 /** Redact structured protocol/evidence payloads without corrupting JSON syntax. */
-export function redactEvidenceValue(value: unknown): unknown {
-  if (typeof value === "string") return redactText(value);
-  if (Array.isArray(value)) return value.map(redactEvidenceValue);
+export function redactEvidenceValue(value: unknown, knownSecrets: readonly string[] = []): unknown {
+  if (typeof value === "string") return redactText(value, knownSecrets);
+  if (Array.isArray(value)) return value.map((item) => redactEvidenceValue(item, knownSecrets));
   if (value && typeof value === "object") {
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
-      /^(password|passwd|pwd|secret|token|accessToken|refreshToken|api[-_]?key|authorization|cookie|set-cookie|postData|requestBody|responseBody)$/i.test(key)
-        ? "[REDACTED]" : redactEvidenceValue(item),
+      SENSITIVE_KEY_PATTERN.test(key)
+        ? "[REDACTED]" : redactEvidenceValue(item, knownSecrets),
     ]));
   }
   return value;
@@ -80,6 +85,23 @@ function redactOutcomeRecord(record: ElementOutcomeRecord): ElementOutcomeRecord
     ...(record.reason !== undefined ? { reason: redactText(record.reason) } : {}),
     observation: {
       ...record.observation,
+      ...(record.observation.expectedOutcome !== undefined
+        ? {
+            expectedOutcome: {
+              ...record.observation.expectedOutcome,
+              reason: redactText(record.observation.expectedOutcome.reason),
+              ...(record.observation.expectedOutcome.observedPath !== undefined
+                ? { observedPath: redactText(record.observation.expectedOutcome.observedPath) }
+                : {}),
+              ...(record.observation.expectedOutcome.matchedTestId !== undefined
+                ? { matchedTestId: redactText(record.observation.expectedOutcome.matchedTestId) }
+                : {}),
+              ...(record.observation.expectedOutcome.matchedStateTestId !== undefined
+                ? { matchedStateTestId: redactText(record.observation.expectedOutcome.matchedStateTestId) }
+                : {}),
+            },
+          }
+        : {}),
       attributedErrors: record.observation.attributedErrors.map(redactErrorRecord),
       signals: record.observation.signals.map((sig) => ({
         ...sig,
@@ -99,9 +121,17 @@ function redactFinding(finding: Finding): Finding {
     ...finding,
     elementName: redactText(finding.elementName),
     errorSummary: redactText(finding.errorSummary),
-    reproductionPath: finding.reproductionPath.map(redactText),
+    reproductionPath: finding.reproductionPath.map((value) => redactText(value)),
     ...(finding.evidenceRef !== undefined ? { evidenceRef: redactText(finding.evidenceRef) } : {}),
-    limitations: finding.limitations.map(redactText),
+    ...(finding.evidenceRefs !== undefined ? { evidenceRefs: finding.evidenceRefs.map((ref) => redactText(ref)) } : {}),
+    ...(finding.diagnosis !== undefined ? { diagnosis: {
+      ...finding.diagnosis,
+      observedFacts: finding.diagnosis.observedFacts.map((fact) => redactText(fact)),
+      explanations: finding.diagnosis.explanations.map((item) => ({
+        ...item, statement: redactText(item.statement), basis: redactText(item.basis),
+      })),
+    } } : {}),
+    limitations: finding.limitations.map((value) => redactText(value)),
     signature: {
       ...finding.signature,
       pageContext: redactText(finding.signature.pageContext),
@@ -177,16 +207,16 @@ export function redactCrawlReport(report: CrawlReport): CrawlReport {
       : {}),
     safetyCoverage: {
       ...report.safetyCoverage,
-      unavailableProtections: report.safetyCoverage.unavailableProtections.map(redactText),
-      missingRequiredProtections: report.safetyCoverage.missingRequiredProtections.map(redactText),
+      unavailableProtections: report.safetyCoverage.unavailableProtections.map((value) => redactText(value)),
+      missingRequiredProtections: report.safetyCoverage.missingRequiredProtections.map((value) => redactText(value)),
     },
     elementOutcomes: report.elementOutcomes.map(redactOutcomeRecord),
     findings: report.findings.map(redactFinding),
     attributedErrors: report.attributedErrors.map(redactErrorRecord),
-    evidenceReferences: report.evidenceReferences.map(redactText),
+    evidenceReferences: report.evidenceReferences.map((value) => redactText(value)),
     ...(report.diagnostics !== undefined
       ? { diagnostics: redactSessionDiagnostics(report.diagnostics) }
       : {}),
-    limitations: report.limitations.map(redactText),
+    limitations: report.limitations.map((value) => redactText(value)),
   };
 }

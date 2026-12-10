@@ -24,6 +24,19 @@ const ROUTES: Record<string, string> = {
     <p id="c">idle</p>
   </main></body></html>`,
 
+  "/delayed-success": `<!doctype html><html><body><main id="app">
+    <button data-testid="start-workflow" onclick="
+      this.textContent = 'Opening…';
+      setTimeout(() => {
+        history.pushState({}, '', '/workflow-done');
+        const result = document.createElement('h1');
+        result.dataset.testid = 'workflow-result';
+        result.textContent = 'Workflow complete';
+        document.getElementById('app').replaceChildren(result);
+      }, 700);
+    ">Open Workflow</button>
+  </main></body></html>`,
+
   "/nested-menu": `<!doctype html><html><body><nav>
     <button data-testid="menu-trigger" aria-expanded="false" onclick="
       const expanded = this.getAttribute('aria-expanded') === 'true';
@@ -35,6 +48,29 @@ const ROUTES: Record<string, string> = {
     </div>
     <p id="menu-out">closed</p>
   </nav></body></html>`,
+
+  "/tab-dialog": `<!doctype html><html><body><main>
+    <div role="tablist" aria-label="Workspace sections">
+      <button role="tab" data-testid="overview-tab" aria-selected="true" onclick="
+        this.setAttribute('aria-selected','true');
+        document.querySelector('[data-testid=details-tab]').setAttribute('aria-selected','false');
+        document.getElementById('details-panel').hidden = true;
+      ">Overview</button>
+      <button role="tab" data-testid="details-tab" aria-selected="false" onclick="
+        this.setAttribute('aria-selected','true');
+        document.querySelector('[data-testid=overview-tab]').setAttribute('aria-selected','false');
+        document.getElementById('details-panel').hidden = false;
+      ">Details</button>
+    </div>
+    <section id="details-panel" hidden>
+      <button data-testid="open-dialog" onclick="document.getElementById('details-dialog').showModal()">Open Details Dialog</button>
+    </section>
+    <dialog id="details-dialog">
+      <button data-testid="dialog-inspect" onclick="document.getElementById('dialog-result').textContent='inspected'">Inspect Dialog</button>
+      <p id="dialog-result">idle</p>
+      <button data-testid="dialog-close" onclick="this.closest('dialog').close()">Close Dialog</button>
+    </dialog>
+  </main></body></html>`,
 
   "/hidden-disabled": `<!doctype html><html><body><main>
     <button data-testid="hidden-btn" style="display:none">Hidden Action</button>
@@ -155,6 +191,7 @@ const ROUTES: Record<string, string> = {
       btn.style.marginTop = '450px';
       btn.style.display = 'block';
       feed.appendChild(btn);
+      feed.style.minHeight = (1600 + idx * 600) + 'px';
       idx += 1;
     });
   </script></body></html>`,

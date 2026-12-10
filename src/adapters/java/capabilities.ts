@@ -12,7 +12,7 @@ export const JAVA_MACOS_AX_CAPABILITIES: AdapterCapabilities = {
   keyboard: false,
   pointer: false,
   scrolling: true,
-  screenshots: true,
+  screenshots: false,
   accessibilityEvents: true,
   networkObservation: false,
   processMonitoring: true,
@@ -32,7 +32,7 @@ export const JAVA_WINDOWS_JAB_CAPABILITIES: AdapterCapabilities = {
   keyboard: false,
   pointer: false,
   scrolling: false,
-  screenshots: true,
+  screenshots: false,
   accessibilityEvents: true,
   networkObservation: false,
   processMonitoring: true,
@@ -41,6 +41,7 @@ export const JAVA_WINDOWS_JAB_CAPABILITIES: AdapterCapabilities = {
 };
 
 export const JAVA_DESKTOP_LIMITATIONS: readonly string[] = [
+  "Native Java screenshots are unsupported until sensitive-region masking is verified; raw desktop pixels are not captured.",
   "macOS Swing inspection delegates to AXUIElement and requires TCC Accessibility trust (AXIsProcessTrusted() == true).",
   "JavaFX support requires explicit OpenJFX modules (--module-path / javafx.controls); Temurin JDK 21 LTS alone leaves JavaFX UNPROVEN.",
   "Windows Java Access Bridge requires Windows OS, unlocked desktop session, and enabled WindowsAccessBridge-64.dll (jabswitch -enable).",

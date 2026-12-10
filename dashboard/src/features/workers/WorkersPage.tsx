@@ -1,4 +1,5 @@
 import { PageHeader } from "@/components/common/PageHeader";
+import { Link } from "react-router-dom";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Cpu, Play, Server, ShieldOff } from "lucide-react";
@@ -7,14 +8,19 @@ import { EmptyState, ErrorState, MetricTile, RelativeTime, SkeletonCard } from "
 import { DataTable } from "@/components/data-display/DataTable";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { dashboardApi } from "@/services/api/client";
-import type { AdapterKind, WorkerRecord } from "@shared/types";
+import type { WorkerRecord } from "@shared/types";
 
 export function WorkersPage() {
   const qc = useQueryClient();
   const [revokeTarget, setRevokeTarget] = useState<WorkerRecord | null>(null);
   const [requiredOs, setRequiredOs] = useState<"" | "darwin" | "win32" | "linux">("");
-  const [requiredAdapter, setRequiredAdapter] = useState<AdapterKind>("cdp");
-  const [projectId, setProjectId] = useState("manual-job");
+  const [projectId, setProjectId] = useState("");
+  const [presetId, setPresetId] = useState("");
+  const [confirmedElevated, setConfirmedElevated] = useState(false);
+
+  const projectsQ = useQuery({ queryKey: ["projects", "workers"], queryFn: () => dashboardApi.listProjects() });
+  const selectedProject = projectsQ.data?.items.find((item) => item.id === projectId);
+  const selectedPreset = selectedProject?.presets.find((item) => item.id === presetId);
 
   const workersQ = useQuery({
     queryKey: ["workers"],
@@ -41,8 +47,10 @@ export function WorkersPage() {
     mutationFn: () =>
       dashboardApi.enqueueWorkerJob({
         projectId,
+        presetId,
+        confirmedElevated,
         ...(requiredOs ? { requiredOs } : {}),
-        requiredAdapter,
+        requiredAdapter: selectedPreset!.target.adapter,
         requiredCapabilities: [],
       }),
     onSuccess: (job) => {
@@ -56,10 +64,15 @@ export function WorkersPage() {
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Failed to schedule job"),
   });
+  const cancelMut = useMutation({
+    mutationFn: (sessionId: string) => dashboardApi.cancelCrawl(sessionId),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ["worker-jobs"] }); },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Could not cancel worker crawl"),
+  });
 
-  if (workersQ.isLoading || jobsQ.isLoading) return <SkeletonCard lines={4} />;
-  if (workersQ.isError || jobsQ.isError) {
-    return <ErrorState message={(workersQ.error ?? jobsQ.error)?.message ?? "Failed to load workers"} />;
+  if (workersQ.isLoading || jobsQ.isLoading || projectsQ.isLoading) return <SkeletonCard lines={4} />;
+  if (workersQ.isError || jobsQ.isError || projectsQ.isError) {
+    return <ErrorState message={(workersQ.error ?? jobsQ.error ?? projectsQ.error)?.message ?? "Failed to load workers"} />;
   }
 
   const workers = workersQ.data?.items ?? [];
@@ -85,15 +98,26 @@ export function WorkersPage() {
 
       {/* Dispatch / Compatibility Scheduler */}
       <div className="rounded-card border border-border-subtle bg-surface p-4 text-xs space-y-3">
-        <div className="font-semibold text-text-primary">Schedule Compatibility Job</div>
+        <div className="font-semibold text-text-primary">Schedule crawl on a worker</div>
         <div className="grid gap-3 sm:grid-cols-4">
-          <input
-            aria-label="Project ID"
+          <select
+            aria-label="Project"
             value={projectId}
-            onChange={(e) => setProjectId(e.target.value)}
-            placeholder="Project ID"
-            className="rounded-control border border-border bg-sunken px-2.5 py-1.5 font-mono text-text-primary"
-          />
+            onChange={(e) => { setProjectId(e.target.value); setPresetId(""); setConfirmedElevated(false); }}
+            className="rounded-control border border-border bg-sunken px-2.5 py-1.5 text-text-primary"
+          >
+            <option value="">Select project</option>
+            {projectsQ.data?.items.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+          </select>
+          <select
+            aria-label="Crawl preset"
+            value={presetId}
+            onChange={(e) => { setPresetId(e.target.value); setConfirmedElevated(false); }}
+            className="rounded-control border border-border bg-sunken px-2.5 py-1.5 text-text-primary"
+          >
+            <option value="">Select saved preset</option>
+            {selectedProject?.presets.map((preset) => <option key={preset.id} value={preset.id}>{preset.name}</option>)}
+          </select>
           <select
             aria-label="Required OS"
             value={requiredOs}
@@ -105,22 +129,9 @@ export function WorkersPage() {
             <option value="win32">Windows (win32)</option>
             <option value="linux">Linux (linux)</option>
           </select>
-          <select
-            aria-label="Required Adapter"
-            value={requiredAdapter}
-            onChange={(e) => setRequiredAdapter(e.target.value as AdapterKind)}
-            className="rounded-control border border-border bg-sunken px-2.5 py-1.5 text-text-primary"
-          >
-            <option value="cdp">Web (cdp)</option>
-            <option value="electron-cdp">Electron (electron-cdp)</option>
-            <option value="macos-ax">macOS (macos-ax)</option>
-            <option value="windows-uia">Windows (windows-uia)</option>
-            <option value="tauri-webview">Tauri (tauri-webview)</option>
-            <option value="java-access-bridge">Java (java-access-bridge)</option>
-          </select>
           <button
             type="button"
-            disabled={enqueueMut.isPending}
+            disabled={enqueueMut.isPending || !selectedPreset}
             onClick={() => enqueueMut.mutate()}
             className="inline-flex items-center justify-center gap-1.5 rounded-control bg-accent px-3 py-1.5 font-semibold text-[var(--on-accent)] hover:bg-accent-hover disabled:opacity-40"
           >
@@ -128,6 +139,8 @@ export function WorkersPage() {
             {enqueueMut.isPending ? "Scheduling..." : "Dispatch Job"}
           </button>
         </div>
+        {selectedPreset && <div className="text-text-secondary">Adapter: {selectedPreset.target.adapter} · Target: {selectedPreset.target.entryPoint}</div>}
+        {selectedPreset && <label className="flex items-center gap-2 text-text-secondary"><input type="checkbox" checked={confirmedElevated} onChange={(e) => setConfirmedElevated(e.target.checked)} />Confirm elevated safety permissions if this preset requests them</label>}
       </div>
 
       {/* Workers Table */}
@@ -224,13 +237,14 @@ export function WorkersPage() {
         {jobs.length === 0 ? (
           <EmptyState
             title="No worker jobs yet"
-            description="Dispatch a job above to test OS and adapter compatibility scheduling."
+            description="Choose a project and saved preset above to run a crawl on a compatible worker."
           />
         ) : (
           <DataTable
             data={jobs}
             columns={[
               { accessorKey: "id", header: "Job ID", cell: ({ row }) => <span className="font-mono">{row.original.id}</span> },
+              { accessorKey: "sessionId", header: "Crawl", cell: ({ row }) => row.original.sessionId ? <Link className="font-mono text-accent hover:underline" to={`/crawls/${row.original.sessionId}`}>{row.original.sessionId}</Link> : <span className="text-text-muted">—</span> },
               { accessorKey: "state", header: "State", cell: ({ row }) => <span className="capitalize font-medium">{row.original.state}</span> },
               {
                 id: "req",
@@ -248,6 +262,7 @@ export function WorkersPage() {
               },
               { accessorKey: "reason", header: "Reason / Notes", cell: ({ row }) => <span className="text-text-secondary">{row.original.reason ?? "—"}</span> },
               { accessorKey: "createdAt", header: "Created", cell: ({ row }) => <RelativeTime iso={row.original.createdAt} /> },
+              { id: "cancel", header: "", cell: ({ row }) => row.original.sessionId && ["queued", "assigned", "running", "cancelling"].includes(row.original.state) ? <button type="button" disabled={cancelMut.isPending || row.original.state === "cancelling"} onClick={() => cancelMut.mutate(row.original.sessionId!)} className="rounded-control border border-border px-2 py-1 text-xs text-text-secondary hover:bg-surface-raised disabled:opacity-50">Cancel</button> : null },
             ]}
           />
         )}

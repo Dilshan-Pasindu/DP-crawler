@@ -48,6 +48,11 @@ export function StatusBadge({ state, className }: { state: CrawlSessionState; cl
       cls: "bg-status-neutral-bg text-status-neutral-fg border-status-neutral-border",
       icon: <Slash className="h-3.5 w-3.5" aria-hidden="true" />,
     },
+    interrupted: {
+      label: "Interrupted",
+      cls: "bg-status-warning-bg text-status-warning-fg border-status-warning-border",
+      icon: <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />,
+    },
     completed: {
       label: "Completed",
       cls: "bg-status-neutral-bg text-text-secondary border-transparent",

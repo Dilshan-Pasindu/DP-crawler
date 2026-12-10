@@ -211,12 +211,12 @@ export function createCli(registry: AdapterRegistry = createDefaultRegistry()): 
     .argument("<report.json>", "Path to authoritative report.json")
     .addOption(
       new Option("--provider <kind>", "Enrichment provider")
-        .choices(["deterministic", "openai-compatible"])
+        .choices(["deterministic", "openai-compatible", "openrouter-free"])
         .default("deterministic"),
     )
     .option("--out <file>", "Output report.enriched.json path")
     .option("--md <file>", "Output bugs.enriched.md path")
-    .option("--endpoint <url>", "OpenAI-compatible chat completions endpoint")
+    .option("--endpoint <url>", "Custom OpenAI-compatible endpoint; unavailable with openrouter-free")
     .option("--model <name>", "Model name for external enrichment")
     .option("--api-key-env <name>", "Environment variable holding external AI API key")
     .action(

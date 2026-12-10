@@ -13,12 +13,29 @@ function hashToken(token: string): string {
 
 export class WorkerManager {
   readonly heartbeatTimeoutMs: number;
+  private readonly onSessionInterrupted?: (sessionId: string) => Promise<void>;
 
   constructor(
     private readonly storage: DashboardStorage,
-    options?: { readonly heartbeatTimeoutMs?: number }
+    options?: { readonly heartbeatTimeoutMs?: number; readonly onSessionInterrupted?: (sessionId: string) => Promise<void> }
   ) {
     this.heartbeatTimeoutMs = options?.heartbeatTimeoutMs ?? 30_000;
+    this.onSessionInterrupted = options?.onSessionInterrupted;
+  }
+
+  async recoverInterruptedJobs(): Promise<void> {
+    const jobs = await this.storage.listWorkerJobs();
+    const interrupted = jobs.filter((item) => ["assigned", "starting", "running", "cancelling"].includes(item.state));
+    if (interrupted.length === 0) return;
+    const now = new Date().toISOString();
+    await this.storage.saveWorkerJobs(jobs.map((item) => interrupted.includes(item)
+      ? { ...item, state: "unknown" as const, finishedAt: now,
+          reason: "Dashboard restarted while this worker job was active; execution outcome is unknown." }
+      : item));
+    const workers = await this.storage.listWorkers();
+    await this.storage.saveWorkers(workers.map((item) => item.activeJobId && interrupted.some((job) => job.id === item.activeJobId)
+      ? { ...item, state: "offline" as const, activeJobId: undefined }
+      : item));
   }
 
   async registerWorker(input: {
@@ -117,7 +134,25 @@ export class WorkerManager {
     });
 
     if (workersChanged) await this.storage.saveWorkers(updatedWorkers);
-    if (jobsChanged) await this.storage.saveWorkerJobs(jobs);
+    if (jobsChanged) {
+      await this.storage.saveWorkerJobs(jobs);
+      const sessions = await this.storage.listSessions();
+      let sessionsChanged = false;
+      for (const job of jobs.filter((item) => item.state === "unknown" && item.sessionId)) {
+        const index = sessions.findIndex((item) => item.id === job.sessionId && ["queued", "running", "cancelling"].includes(item.state));
+        if (index < 0) continue;
+        sessions[index] = { ...sessions[index]!, state: "interrupted", finishedAt: new Date(nowMs).toISOString(),
+          failureReason: job.reason ?? "Worker heartbeat expired; action outcome is unknown.",
+          currentStep: "Worker connection lost; review evidence before starting a new crawl",
+          limitations: [...sessions[index]!.limitations, "Remote worker stopped responding; actions were not replayed."],
+        };
+        sessionsChanged = true;
+      }
+      if (sessionsChanged) await this.storage.saveSessions(sessions);
+      for (const job of jobs.filter((item) => item.state === "unknown" && item.sessionId)) {
+        if (this.onSessionInterrupted) await this.onSessionInterrupted(job.sessionId!);
+      }
+    }
     return updatedWorkers;
   }
 
@@ -139,7 +174,6 @@ export class WorkerManager {
       ...prev,
       state: payload.state,
       lastSeenAt: new Date().toISOString(),
-      ...(payload.activeJobId !== undefined ? { activeJobId: payload.activeJobId } : {}),
       ...(payload.capabilities !== undefined ? { capabilities: payload.capabilities } : {}),
     };
     workers[idx] = updated;
@@ -174,6 +208,7 @@ export class WorkerManager {
     readonly reason?: string;
   } {
     if (worker.revoked) return { compatible: false, reason: "Worker credentials revoked." };
+    if (worker.activeJobId) return { compatible: false, reason: `Worker already has job "${worker.activeJobId}".` };
     if (!["online", "idle"].includes(worker.state)) {
       return { compatible: false, reason: `Worker state is "${worker.state}".` };
     }
@@ -197,7 +232,8 @@ export class WorkerManager {
 
   async enqueueJob(input: {
     readonly projectId: string;
-    readonly sessionId?: string;
+    readonly sessionId: string;
+    readonly presetId: string;
     readonly requiredOs?: "darwin" | "win32" | "linux";
     readonly requiredAdapter: AdapterKind;
     readonly requiredCapabilities: readonly string[];
@@ -219,7 +255,8 @@ export class WorkerManager {
       ? {
           id: jobId,
           projectId: input.projectId,
-          ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+          sessionId: input.sessionId,
+          presetId: input.presetId,
           ...(input.requiredOs ? { requiredOs: input.requiredOs } : {}),
           requiredAdapter: input.requiredAdapter,
           requiredCapabilities: [...input.requiredCapabilities],
@@ -231,7 +268,8 @@ export class WorkerManager {
       : {
           id: jobId,
           projectId: input.projectId,
-          ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+          sessionId: input.sessionId,
+          presetId: input.presetId,
           ...(input.requiredOs ? { requiredOs: input.requiredOs } : {}),
           requiredAdapter: input.requiredAdapter,
           requiredCapabilities: [...input.requiredCapabilities],
@@ -255,16 +293,27 @@ export class WorkerManager {
   }
 
   async pollAssignedJob(workerId: string): Promise<WorkerJobRecord | null> {
+    const workers = await this.reconcileHeartbeats();
+    const worker = workers.find((item) => item.id === workerId);
+    if (!worker || worker.revoked || ["offline", "disabled"].includes(worker.state)) return null;
     const jobs = await this.storage.listWorkerJobs();
-    const idx = jobs.findIndex((j) => j.assignedWorkerId === workerId && j.state === "assigned");
+    const assignedIndex = jobs.findIndex((j) => j.assignedWorkerId === workerId && j.state === "assigned");
+    const idx = assignedIndex >= 0 ? assignedIndex : worker.activeJobId ? -1 : jobs.findLastIndex((j) =>
+      j.state === "queued" && this.isWorkerCompatible(worker, j).compatible
+    );
     if (idx < 0) return null;
 
     const updated: WorkerJobRecord = {
       ...jobs[idx]!,
+      assignedWorkerId: workerId,
+      assignedAt: jobs[idx]!.assignedAt ?? new Date().toISOString(),
       state: "running",
     };
     jobs[idx] = updated;
     await this.storage.saveWorkerJobs(jobs);
+    const workerIndex = workers.findIndex((item) => item.id === workerId);
+    workers[workerIndex] = { ...worker, state: "busy", activeJobId: updated.id };
+    await this.storage.saveWorkers(workers);
     return updated;
   }
 
@@ -277,7 +326,7 @@ export class WorkerManager {
       this.storage.listWorkerJobs(),
       this.storage.listWorkers(),
     ]);
-    const idx = jobs.findIndex((j) => j.id === jobId && j.assignedWorkerId === workerId);
+    const idx = jobs.findIndex((j) => j.id === jobId && j.assignedWorkerId === workerId && ["running", "cancelling"].includes(j.state));
     if (idx < 0) return null;
 
     const updated: WorkerJobRecord = {
@@ -296,6 +345,30 @@ export class WorkerManager {
       await this.storage.saveWorkers(workers);
     }
 
+    return updated;
+  }
+
+  async requestCancellation(jobId: string): Promise<WorkerJobRecord | null> {
+    const jobs = await this.storage.listWorkerJobs();
+    const index = jobs.findIndex((item) => item.id === jobId);
+    if (index < 0) return null;
+    const job = jobs[index]!;
+    if (["completed", "failed", "cancelled", "unknown"].includes(job.state)) return job;
+    const state = job.state === "running" || job.state === "cancelling" ? "cancelling" : "cancelled";
+    const updated: WorkerJobRecord = { ...job, state,
+      ...(state === "cancelled" ? { finishedAt: new Date().toISOString(), reason: "Cancelled before worker execution." } : {}),
+    };
+    jobs[index] = updated;
+    await this.storage.saveWorkerJobs(jobs);
+    if (state === "cancelled" && job.assignedWorkerId) {
+      const workers = await this.storage.listWorkers();
+      const workerIndex = workers.findIndex((item) => item.id === job.assignedWorkerId);
+      if (workerIndex >= 0) {
+        const { activeJobId: _removed, ...rest } = workers[workerIndex]!;
+        workers[workerIndex] = { ...rest, state: "idle" };
+        await this.storage.saveWorkers(workers);
+      }
+    }
     return updated;
   }
 }

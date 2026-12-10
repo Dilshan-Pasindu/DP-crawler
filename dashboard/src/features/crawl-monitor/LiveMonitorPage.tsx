@@ -295,11 +295,11 @@ export function LiveMonitorPage() {
       ) : null}
 
       {/* Failure Banner */}
-      {session.state === "failed" && session.failureReason ? (
-        <div className="flex items-start gap-2 rounded-card border border-status-danger-border bg-status-danger-bg p-3 text-xs text-status-danger-fg">
+      {(session.state === "failed" || session.state === "interrupted") && session.failureReason ? (
+        <div className={`flex items-start gap-2 rounded-card border p-3 text-xs ${session.state === "interrupted" ? "border-status-warning-border bg-status-warning-bg text-status-warning-fg" : "border-status-danger-border bg-status-danger-bg text-status-danger-fg"}`}>
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <div>
-            <div className="font-semibold">Crawl Failed: {session.failureReason}</div>
+            <div className="font-semibold">{session.state === "interrupted" ? "Crawl interrupted" : "Crawl failed"}: {session.failureReason}</div>
             {session.lastSuccessfulStep ? (
               <div className="mt-0.5 text-text-primary">Last successful step: {session.lastSuccessfulStep}</div>
             ) : null}

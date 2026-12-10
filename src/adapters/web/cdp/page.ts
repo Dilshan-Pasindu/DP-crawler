@@ -51,6 +51,7 @@ import { CDPRequest } from "./request.js";
 import { CDPDialog } from "./dialog.js";
 import { CDPJSHandle } from "./js-handle.js";
 import { generateId } from "./connection.js";
+import { PNG } from "pngjs";
 
 interface FrameNavigationEvent {
   frameId: string;
@@ -823,6 +824,28 @@ export class CDPPage implements Page {
     const format = options.type === "jpeg" ? "jpeg" : "png";
     const quality = options.quality ?? 80;
 
+    const masks = options.mask ?? [];
+    if (masks.length > 0 && format !== "png") {
+      throw new Error("Masked screenshots require PNG; refusing to capture an unredacted JPEG.");
+    }
+    const rects: Array<{ x: number; y: number; width: number; height: number }> = [];
+    for (const locator of masks) {
+      for (const element of await locator.elementHandles()) {
+        const rect = await element.evaluate<{ x: number; y: number; width: number; height: number }>(
+          "function() { const r = this.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; }",
+        );
+        if (![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)) {
+          throw new Error("Screenshot mask bounds could not be resolved safely.");
+        }
+        if (rect.width > 0 && rect.height > 0) rects.push(rect);
+      }
+    }
+    const metrics = rects.length > 0
+      ? await this.evaluate<{ scrollX: number; scrollY: number; documentWidth: number }>(
+          "() => ({ scrollX: window.scrollX, scrollY: window.scrollY, documentWidth: document.documentElement.scrollWidth })",
+        )
+      : null;
+
     const result = await this.session.send("Page.captureScreenshot", {
       format,
       quality: options.type === "jpeg" ? quality : undefined,
@@ -832,7 +855,31 @@ export class CDPPage implements Page {
     });
 
     const base64 = result.result?.data as string;
-    return Buffer.from(base64, "base64");
+    const bytes = Buffer.from(base64, "base64");
+    if (rects.length === 0) return bytes;
+
+    const png = PNG.sync.read(bytes);
+    const cssWidth = options.clip?.width ?? (options.fullPage ? metrics!.documentWidth : this._viewport?.width ?? png.width);
+    if (!Number.isFinite(cssWidth) || cssWidth <= 0) throw new Error("Screenshot mask scale could not be resolved safely.");
+    const scale = png.width / cssWidth;
+    for (const rect of rects) {
+      const x = rect.x + (options.fullPage ? metrics!.scrollX : 0) - (options.clip?.x ?? 0);
+      const y = rect.y + (options.fullPage ? metrics!.scrollY : 0) - (options.clip?.y ?? 0);
+      const left = Math.max(0, Math.floor(x * scale));
+      const top = Math.max(0, Math.floor(y * scale));
+      const right = Math.min(png.width, Math.ceil((x + rect.width) * scale));
+      const bottom = Math.min(png.height, Math.ceil((y + rect.height) * scale));
+      for (let row = top; row < bottom; row++) {
+        for (let col = left; col < right; col++) {
+          const offset = (row * png.width + col) * 4;
+          png.data[offset] = 0;
+          png.data[offset + 1] = 0;
+          png.data[offset + 2] = 0;
+          png.data[offset + 3] = 255;
+        }
+      }
+    }
+    return PNG.sync.write(png);
   }
 
   viewportSize(): { width: number; height: number } | null {

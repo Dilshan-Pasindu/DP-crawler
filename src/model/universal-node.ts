@@ -77,6 +77,8 @@ export interface UniversalNode {
   readonly tooltip?: string;
   readonly destination?: string;
   readonly value?: string;
+  /** Closed-set UI state flags, never arbitrary attribute values. */
+  readonly stateMarkers?: readonly string[];
   readonly ordinal?: number;
 
   /**

@@ -1,9 +1,14 @@
 import escapeHtml from "escape-html";
 import type { CrawlReport, ElementOutcomeRecord, Finding } from "../../model/index.js";
+import { normalizeFinding } from "../diagnosis.js";
 
 function renderFindingRow(finding: Finding): string {
+  const normalized = normalizeFinding(finding);
+  const diagnosis = normalized.diagnosis!;
   const pathText = escapeHtml(finding.reproductionPath.join(" -> "));
-  const evidenceText = finding.evidenceRef !== undefined ? escapeHtml(finding.evidenceRef) : "None";
+  const evidenceText = normalized.evidenceRefs!.length > 0
+    ? normalized.evidenceRefs!.map((ref) => `<li><code>${escapeHtml(ref)}</code></li>`).join("")
+    : "<li>None</li>";
   return `<details class="card finding">
   <summary>
     <span class="badge badge-${escapeHtml(finding.severity.toLowerCase())}">${escapeHtml(finding.severity)}</span>
@@ -14,19 +19,27 @@ function renderFindingRow(finding: Finding): string {
   <div class="details-body">
     <p><strong>Outcome:</strong> ${escapeHtml(finding.outcome)} | <strong>Confirmed:</strong> ${finding.confirmed ? "Yes" : "No (unconfirmed)"}</p>
     <p><strong>Identity Confidence:</strong> ${escapeHtml(finding.identityConfidence)} | <strong>Attribution Confidence:</strong> ${escapeHtml(finding.attributionConfidence)}</p>
+    <p><strong>Failure class:</strong> ${escapeHtml(diagnosis.failureClass)} | <strong>Certainty:</strong> ${escapeHtml(diagnosis.certainty)}</p>
     <p><strong>Error:</strong> ${escapeHtml(finding.errorSummary)}</p>
+    <p><strong>Observed facts:</strong></p><ul>${diagnosis.observedFacts.map((fact) => `<li>${escapeHtml(fact)}</li>`).join("")}</ul>
+    ${diagnosis.explanations.length > 0 ? `<p><strong>Explanations:</strong></p><ul>${diagnosis.explanations.map((note) => `<li>${escapeHtml(note.certainty)}: ${escapeHtml(note.statement)} (basis: ${escapeHtml(note.basis)})</li>`).join("")}</ul>` : ""}
     <p><strong>Reproduction Path:</strong> <code>${pathText}</code></p>
-    <p><strong>Evidence:</strong> <code>${evidenceText}</code></p>
+    <p><strong>Evidence:</strong></p><ul>${evidenceText}</ul>
   </div>
 </details>`;
 }
 
 function renderOutcomeRow(record: ElementOutcomeRecord): string {
+  const verification = record.observation.expectedOutcome;
+  const verificationText = verification === undefined
+    ? "Not evaluated"
+    : `${verification.status}: ${verification.reason}${verification.observedPath !== undefined ? ` (observed ${verification.observedPath})` : ""}`;
   return `<tr>
   <td><code>${escapeHtml(record.elementKey)}</code></td>
   <td>${escapeHtml(record.role)}</td>
   <td>${escapeHtml(record.name)}</td>
   <td><span class="badge">${escapeHtml(record.outcome)}</span></td>
+  <td>${escapeHtml(verificationText)}</td>
   <td>${escapeHtml(record.identityConfidence)}</td>
   <td>${escapeHtml(record.reason ?? "")}</td>
 </tr>`;
@@ -46,7 +59,7 @@ export function renderHtmlReport(report: CrawlReport): string {
       : "<p>No findings detected.</p>";
   const blockedHtml =
     blockedOrUntested.length > 0
-      ? `<table><thead><tr><th>Key</th><th>Role</th><th>Name</th><th>Outcome</th><th>Identity</th><th>Reason</th></tr></thead><tbody>${blockedOrUntested.map(renderOutcomeRow).join("\n")}</tbody></table>`
+      ? `<table><thead><tr><th>Key</th><th>Role</th><th>Name</th><th>Outcome</th><th>Expected result</th><th>Identity</th><th>Reason</th></tr></thead><tbody>${blockedOrUntested.map(renderOutcomeRow).join("\n")}</tbody></table>`
       : "<p>No blocked or untested elements.</p>";
   const allOutcomesHtml = report.elementOutcomes.map(renderOutcomeRow).join("\n");
 
@@ -162,6 +175,8 @@ export function renderHtmlReport(report: CrawlReport): string {
 
   ${diagnosticsHtml}
 
+  <p><strong>Outcome note:</strong> PASS confirms an observed UI reaction. Expected workflow results are verified separately against configured post-action evidence.</p>
+
   <h2>Blocked &amp; Untested Elements (${blockedOrUntested.length})</h2>
   ${blockedHtml}
 
@@ -169,7 +184,7 @@ export function renderHtmlReport(report: CrawlReport): string {
     <summary><strong>All Element Outcomes (${report.elementOutcomes.length})</strong></summary>
     <div class="details-body">
       <table>
-        <thead><tr><th>Key</th><th>Role</th><th>Name</th><th>Outcome</th><th>Identity</th><th>Reason</th></tr></thead>
+        <thead><tr><th>Key</th><th>Role</th><th>Name</th><th>Outcome</th><th>Expected result</th><th>Identity</th><th>Reason</th></tr></thead>
         <tbody>${allOutcomesHtml}</tbody>
       </table>
     </div>

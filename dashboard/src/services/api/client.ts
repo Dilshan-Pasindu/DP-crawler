@@ -237,6 +237,8 @@ export const dashboardApi = {
   listWorkerJobs: () => requestJson<{ items: WorkerJobRecord[]; total: number }>("/api/worker-jobs"),
   enqueueWorkerJob: (payload: {
     projectId: string;
+    presetId: string;
+    confirmedElevated?: boolean;
     requiredOs?: "darwin" | "win32" | "linux";
     requiredAdapter: string;
     requiredCapabilities?: string[];

@@ -1,11 +1,15 @@
 import http from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { PNG } from "pngjs";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { CdpWebAdapter } from "../../src/adapters/web/cdp-adapter.js";
 import { runCrawl } from "../../src/brain/crawler.js";
+import { buildElementKey } from "../../src/brain/identity.js";
+import { renderHtmlReport } from "../../src/brain/report/html.js";
 import { renderJsonReport } from "../../src/brain/report/json.js";
+import { renderMarkdownReport } from "../../src/brain/report/markdown.js";
 import { createDashboardServer } from "../../src/dashboard/server/server.js";
 import type { AdapterSession, InputProvider, InputRequest, TargetDescriptor } from "../../src/model/index.js";
 import { makeDefaultTarget } from "../helpers/mock-adapter.js";
@@ -19,6 +23,14 @@ function createOutDir() {
   const dir = mkdtempSync(path.join(os.tmpdir(), "dp-signin-test-"));
   tempDirs.push(dir);
   return dir;
+}
+
+function readTextArtifacts(dir: string): string {
+  return readdirSync(dir, { withFileTypes: true }).map((entry) => {
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory()) return readTextArtifacts(file);
+    return /\.(?:json|jsonl|html|md)$/.test(entry.name) ? readFileSync(file, "utf8") : "";
+  }).join("\n");
 }
 
 beforeAll(async () => {
@@ -40,11 +52,26 @@ beforeAll(async () => {
             var email = document.getElementById('email').value;
             var pass = document.getElementById('password').value;
             if (email && pass) {
+              console.log(pass);
               history.pushState({}, '', '/dashboard');
               document.querySelector('main').innerHTML = '<h1>Welcome ' + email + '</h1><button data-testid="dash-btn" onclick="this.textContent=\\'Loaded\\'">Load Data</button>';
             }
           });
         </script>
+      </main></body></html>`);
+      return;
+    }
+    if (reqPath === "/failed-login") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html><html><body><main>
+        <form id="login-form">
+          <label for="email">Work Email</label><input id="email" name="email" type="email" required />
+          <label for="password">Password</label><input id="password" name="password" type="password" required />
+          <button type="submit" data-testid="signin-btn">Sign In</button>
+        </form><p id="error" role="alert"></p>
+        <script>document.getElementById('login-form').addEventListener('submit', function (event) {
+          event.preventDefault(); document.getElementById('error').textContent = 'Invalid credentials';
+        });</script>
       </main></body></html>`);
       return;
     }
@@ -113,10 +140,44 @@ afterEach(() => {
 });
 
 describe("Sign-In Gated Input, SPA Navigation, and Live Streaming", () => {
+  it("links a visual finding to the screenshot and comparison evidence", async () => {
+    const outDir = createOutDir();
+    const target = makeDefaultTarget({
+      adapter: "cdp", entryPoint: `${baseUrl}/staff-login`, allowedOrigins: [origin],
+      evidence: { outputDir: outDir, screenshots: true, screenshotMasks: [], trace: "off" },
+    });
+    const options = {
+      adapter: new CdpWebAdapter(), target, profile: "visual-baseline", configHash: "visual",
+      limits: { maxDepth: 1, maxInteractions: 1, maxRunMinutes: 1, maxElementRetries: 0, maxRediscoveryPerState: 1 },
+      confirmationMode: "off" as const,
+    };
+    const first = await runCrawl(options);
+    const initialPath = first.evidenceReferences.find((ref) => ref.includes("initial_") && ref.endsWith(".png"));
+    expect(initialPath).toBeDefined();
+    const baseline = PNG.sync.read(readFileSync(initialPath!));
+    for (let i = 0; i < baseline.data.length; i += 4) {
+      baseline.data[i] = 255; baseline.data[i + 1] = 0; baseline.data[i + 2] = 255;
+    }
+    const baselinePath = path.join(outDir, "changed-baseline.png");
+    writeFileSync(baselinePath, PNG.sync.write(baseline));
+    const second = await runCrawl({ ...options, target: {
+      ...target, evidence: { ...target.evidence!, visualBaselinePath: baselinePath },
+    } });
+    const finding = second.findings.find((item) => item.category === "visual-regression");
+    expect(finding).toMatchObject({ confirmed: false, outcome: "FAIL" });
+    expect(finding?.evidenceRef && existsSync(finding.evidenceRef)).toBe(true);
+    expect(second.evidenceReferences).toContain(finding?.evidenceRef);
+    expect(JSON.parse(readFileSync(finding!.evidenceRef!, "utf8"))).toMatchObject({
+      baseline: { path: baselinePath }, diff: { changed: true },
+    });
+  }, 20_000);
+
   it("does not falsely report Sign In as DEAD when interactive input is disabled", async () => {
     const adapter = new CdpWebAdapter();
     const outDir = createOutDir();
+    const emittedTypes: string[] = [];
     const report = await runCrawl({
+      onDashboardEvent: event => emittedTypes.push(event.type),
       adapter,
       target: makeDefaultTarget({
         adapter: "cdp",
@@ -129,6 +190,8 @@ describe("Sign-In Gated Input, SPA Navigation, and Live Streaming", () => {
       limits: { maxDepth: 1, maxInteractions: 10, maxRunMinutes: 1, maxElementRetries: 0, maxRediscoveryPerState: 1 },
       confirmationMode: "off",
     });
+    expect(emittedTypes).not.toContain("browser.frame");
+    expect(report.limitations).toContain("Live browser frames suppressed because screenshot capture is disabled");
 
     expect(report.findings.some((f) => f.category === "dead-control")).toBe(false);
     expect(report.elementOutcomes.some((o) => o.outcome === "DEAD")).toBe(false);
@@ -164,19 +227,35 @@ describe("Sign-In Gated Input, SPA Navigation, and Live Streaming", () => {
     };
 
     const outDir = createOutDir();
+    const emittedTypes: string[] = [];
+    const emittedEvents: string[] = [];
     const report = await runCrawl({
+      onDashboardEvent: event => { emittedTypes.push(event.type); emittedEvents.push(JSON.stringify(event)); },
       adapter: adapterWithInput,
       target: makeDefaultTarget({
         adapter: "cdp",
         entryPoint: `${baseUrl}/spa-login`,
         allowedOrigins: [origin],
-        evidence: { outputDir: outDir, screenshots: false, screenshotMasks: [], trace: "off" },
+        successCriteria: [{
+          actionKey: buildElementKey({
+            role: "form",
+            name: "",
+            context: "/spa-login#login-form",
+            elementId: "login-form",
+          }),
+          expectedPath: "/dashboard",
+          expectedVisibleTestId: "dash-btn",
+        }],
+        evidence: { outputDir: outDir, screenshots: true, screenshotMasks: [], trace: "off" },
       }),
       profile: "with-input",
       configHash: "h2",
       limits: { maxDepth: 2, maxInteractions: 15, maxRunMinutes: 1, maxElementRetries: 0, maxRediscoveryPerState: 2 },
       confirmationMode: "off",
     });
+    expect(emittedTypes).not.toContain("browser.frame");
+    expect(report.limitations).toContain("Live browser frames suppressed for interactive input sessions because volatile pixels cannot be redacted safely");
+    expect(report.limitations).toContain("Screenshots suppressed after interactive input because submitted values may appear outside maskable controls");
 
     expect(capturedRequests.length).toBe(1);
     expect(capturedRequests[0]!.gateType).toBe("login");
@@ -184,13 +263,67 @@ describe("Sign-In Gated Input, SPA Navigation, and Live Streaming", () => {
 
     const loginOutcome = report.elementOutcomes.find((o) => o.action?.type === "fillForm");
     expect(loginOutcome?.outcome).toBe("PASS");
+    expect(loginOutcome?.observation.expectedBehaviourVerified).toBe(true);
+    expect(loginOutcome?.observation.expectedOutcome).toMatchObject({
+      status: "VERIFIED",
+      observedPath: "/dashboard",
+      matchedTestId: "dash-btn",
+    });
     expect(report.findings.some((f) => f.category === "dead-control")).toBe(false);
     expect(report.behaviorGraph?.nodes.some((n) => n.location.includes("/dashboard"))).toBe(true);
-    expect(report.elementOutcomes.some((o) => o.name === "Load Data" && o.outcome === "PASS")).toBe(true);
+    const loadData = report.elementOutcomes.find((o) => o.name === "Load Data" && o.outcome === "PASS");
+    expect(loadData).toBeDefined();
+    expect(loadData?.observation.expectedBehaviourVerified).toBe(false);
+    expect(loadData?.observation.expectedOutcome?.status).toBe("NOT_CONFIGURED");
 
     const serialized = renderJsonReport(report);
+    expect(serialized).toContain('"status": "VERIFIED"');
+    expect(renderHtmlReport(report)).toContain("VERIFIED: All configured post-action expectations were observed");
+    expect(renderMarkdownReport(report)).toContain("**VERIFIED**");
     expect(serialized).not.toContain("SuperSecretPassword99!");
+    expect(renderHtmlReport(report)).not.toContain("SuperSecretPassword99!");
+    expect(renderMarkdownReport(report)).not.toContain("SuperSecretPassword99!");
+    expect(emittedEvents.join("\n")).not.toContain("SuperSecretPassword99!");
+    expect(readTextArtifacts(outDir)).not.toContain("SuperSecretPassword99!");
   }, 25_000);
+
+  it("does not verify authentication when a failed login only displays an error", async () => {
+    const baseAdapter = new CdpWebAdapter();
+    const inputProvider: InputProvider = {
+      async requestInput(request) {
+        return { requestId: request.requestId, submitted: true, skipped: false,
+          respondedAt: new Date().toISOString(), values: {
+            email: "qa.user@example.com", password: "WrongFixturePassword99!",
+          } };
+      },
+      async cancelInput() {},
+    };
+    const adapterWithInput = {
+      info: baseAdapter.info,
+      checkAvailability: (target: TargetDescriptor) => baseAdapter.checkAvailability(target),
+      async openSession(target: TargetDescriptor): Promise<AdapterSession> {
+        const session = await baseAdapter.openSession(target);
+        return Object.assign(session, { inputProvider });
+      },
+    };
+    const report = await runCrawl({
+      adapter: adapterWithInput,
+      target: makeDefaultTarget({
+        adapter: "cdp", entryPoint: `${baseUrl}/failed-login`, allowedOrigins: [origin],
+        auth: { mode: "interactive", expectedAuthenticatedSelector: "[data-testid=auth-home]" },
+        evidence: { outputDir: createOutDir(), screenshots: false, screenshotMasks: [], trace: "off" },
+      }),
+      profile: "failed-login", configHash: "failed-login",
+      limits: { maxDepth: 1, maxInteractions: 5, maxRunMinutes: 1, maxElementRetries: 0, maxRediscoveryPerState: 1 },
+      confirmationMode: "off",
+    });
+    const login = report.elementOutcomes.find((outcome) => outcome.action?.type === "fillForm");
+    expect(login).toBeDefined();
+    expect(login?.observation.expectedBehaviourVerified).toBe(false);
+    expect(login?.observation.expectedOutcome).toMatchObject({
+      status: "NOT_VERIFIED", reason: "Expected authenticated selector is not visible",
+    });
+  }, 20_000);
 
   it("classifies empty required-form submit as NOT_TESTED instead of DEAD", async () => {
     const adapter = new CdpWebAdapter();

@@ -1,8 +1,10 @@
 import os from "node:os";
+import { redactText } from "../../brain/redact.js";
 import { buildCapabilityMatrix } from "../server/capability-registry.js";
-import type { AdapterKind, WorkerCapabilityReport } from "../shared/types.js";
+import type { AdapterKind, CrawlSessionRecord, WorkerCapabilityReport, WorkerJobRecord } from "../shared/types.js";
+import { executeAssignedJob, workerRequest } from "./execute-job.js";
 
-const serverUrl = process.env.DPCRAWL_SERVER_URL ?? "http://127.0.0.1:4170";
+const serverUrl = (process.env.DPCRAWL_SERVER_URL ?? "http://127.0.0.1:4170").replace(/\/+$/, "");
 const workerName = process.env.DPCRAWL_WORKER_NAME ?? `${os.hostname()}-${process.platform}`;
 
 async function probeHostCapabilities(): Promise<{
@@ -27,14 +29,17 @@ async function probeHostCapabilities(): Promise<{
     }
   }
 
-  // Ensure at least cdp/platform adapters supported on host are listed cleanly
   return {
-    adapters: adapters.length > 0 ? adapters : ["cdp"],
+    adapters,
     capabilities,
   };
 }
 
 async function main() {
+  const serverAddress = new URL(serverUrl);
+  if (serverAddress.protocol !== "https:" && !["localhost", "127.0.0.1", "::1", "[::1]"].includes(serverAddress.hostname)) {
+    throw new Error("Remote worker connections require HTTPS to protect job credentials and interactive input.");
+  }
   const hostOs =
     process.platform === "darwin" || process.platform === "win32" || process.platform === "linux"
       ? process.platform
@@ -44,7 +49,9 @@ async function main() {
 
   const regRes = await fetch(`${serverUrl}/api/workers/register`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json",
+      ...(process.env.DPCRAWL_WORKER_ENROLLMENT_TOKEN ? { "X-Worker-Enrollment": process.env.DPCRAWL_WORKER_ENROLLMENT_TOKEN } : {}),
+    },
     body: JSON.stringify({
       name: workerName,
       os: hostOs,
@@ -67,42 +74,29 @@ async function main() {
   const token = regJson.data.token;
   process.stdout.write(`Registered worker ${workerId} (${workerName}) on ${hostOs}/${process.arch}\n`);
 
-  const authHeaders = {
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${token}`,
-    "X-Worker-Id": workerId,
-  };
-
-  setInterval(async () => {
+  const connection = { serverUrl, workerId, token };
+  while (true) {
     try {
-      await fetch(`${serverUrl}/api/workers/${encodeURIComponent(workerId)}/heartbeat`, {
-        method: "POST",
-        headers: authHeaders,
-        body: JSON.stringify({ state: "idle" }),
+      await workerRequest(connection, `/api/workers/${encodeURIComponent(workerId)}/heartbeat`, {
+        method: "POST", body: JSON.stringify({ state: "idle" }),
       });
-
-      const pollRes = await fetch(`${serverUrl}/api/worker-jobs/${encodeURIComponent(workerId)}/poll`, {
-        method: "POST",
-        headers: authHeaders,
-        body: "{}",
-      });
-      if (pollRes.ok) {
-        const pollJson = (await pollRes.json()) as { data: { job: { id: string } | null } };
-        if (pollJson.data.job) {
-          await fetch(`${serverUrl}/api/worker-jobs/${encodeURIComponent(pollJson.data.job.id)}/complete`, {
-            method: "POST",
-            headers: authHeaders,
-            body: JSON.stringify({
-              state: "completed",
-              reason: `Executed on ${workerName} (${hostOs}/${process.arch})`,
-            }),
-          });
+      const assignment = await workerRequest<{ job: WorkerJobRecord | null; session: CrawlSessionRecord | null }>(
+        connection, `/api/worker-jobs/${encodeURIComponent(workerId)}/poll`, { method: "POST", body: "{}" },
+      );
+      if (assignment.job && assignment.session) {
+        process.stdout.write(`Executing ${assignment.job.id} for ${assignment.session.projectName}\n`);
+        try {
+          await executeAssignedJob(connection, assignment.job, assignment.session);
+          process.stdout.write(`Completed ${assignment.job.id}\n`);
+        } catch (error) {
+          process.stderr.write(`Worker job ${assignment.job.id} failed: ${redactText(error instanceof Error ? error.message : String(error))}\n`);
         }
       }
-    } catch {
-      // Retry on next interval
+    } catch (error) {
+      process.stderr.write(`Worker coordination error: ${redactText(error instanceof Error ? error.message : String(error))}\n`);
     }
-  }, 5000);
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+  }
 }
 
 void main();

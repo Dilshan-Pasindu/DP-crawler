@@ -133,6 +133,7 @@ export function OverviewPage() {
   const running = sessions.filter((s) => ["queued", "starting", "running", "cancelling"].includes(s.state));
   const completed = sessions.filter((s) => s.state === "completed");
   const failed = sessions.filter((s) => s.state === "failed");
+  const interrupted = sessions.filter((s) => s.state === "interrupted");
   const criticalFindings = findings.filter((f) => f.severity === "CRITICAL" && f.triageStatus === "open");
 
   const capCounts = useMemo(() => {
@@ -165,16 +166,17 @@ export function OverviewPage() {
 
   // Session outcome over time data (for future chart)
   const outcomeChartData = useMemo(() => {
-    const byDate = new Map<string, { completed: number; failed: number; running: number; cancelled: number }>();
+    const byDate = new Map<string, { completed: number; failed: number; running: number; cancelled: number; interrupted: number }>();
     for (const s of sessions) {
       const date = new Date(s.startedAt ?? s.createdAt).toISOString().split("T")[0];
-      if (!byDate.has(date)) byDate.set(date, { completed: 0, failed: 0, running: 0, cancelled: 0 });
+      if (!byDate.has(date)) byDate.set(date, { completed: 0, failed: 0, running: 0, cancelled: 0, interrupted: 0 });
       const state = s.state;
       const entry = byDate.get(date)!;
       if (state === "completed") entry.completed += 1;
       else if (state === "failed") entry.failed += 1;
       else if (["queued", "starting", "running", "cancelling"].includes(state)) entry.running += 1;
       else if (state === "cancelled") entry.cancelled += 1;
+      else if (state === "interrupted") entry.interrupted += 1;
     }
     return [...byDate.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
@@ -323,7 +325,7 @@ export function OverviewPage() {
       </div>
 
       {/* Attention Needed Strip */}
-      {(failed.length > 0 || criticalFindings.length > 0 || pendingInputs.length > 0) ? (
+      {(failed.length > 0 || interrupted.length > 0 || criticalFindings.length > 0 || pendingInputs.length > 0) ? (
         <div className="rounded-card border border-status-warning-border bg-status-warning-bg p-4">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-2 font-semibold text-status-warning-fg">
@@ -336,6 +338,11 @@ export function OverviewPage() {
                 <Link to="/crawls?state=failed" className="inline-flex items-center gap-1 font-medium underline hover:text-accent">
                   <Bug className="h-3.5 w-3.5" />
                   {failed.length} failed session{failed.length !== 1 ? "s" : ""}
+                </Link>
+              )}
+              {interrupted.length > 0 && (
+                <Link to="/crawls?state=interrupted" className="inline-flex items-center gap-1 font-medium underline hover:text-accent">
+                  {interrupted.length} interrupted session{interrupted.length !== 1 ? "s" : ""}
                 </Link>
               )}
               {criticalFindings.length > 0 && (
@@ -565,10 +572,11 @@ export function OverviewPage() {
                         <Bar dataKey="failed" fill="var(--status-danger-fg)" stackId="a" radius={[2, 2, 0, 0]} />
                         <Bar dataKey="running" fill="var(--status-info-fg)" stackId="a" radius={[2, 2, 0, 0]} />
                         <Bar dataKey="cancelled" fill="var(--status-neutral-fg)" stackId="a" radius={[2, 2, 0, 0]} />
+                        <Bar dataKey="interrupted" fill="var(--status-warning-fg)" stackId="a" radius={[2, 2, 0, 0]} />
                       </BarChart>
                     </ResponsiveContainer>
                   </div>
-                  <details className="mt-3 text-xs text-text-secondary"><summary className="cursor-pointer">View session counts</summary><div className="overflow-x-auto"><table className="mt-2 w-full text-left tabular-nums"><thead><tr>{["Date", "Completed", "Failed", "Running", "Cancelled"].map(label => <th key={label} className="p-2">{label}</th>)}</tr></thead><tbody>{outcomeChartData.map(day => <tr key={day.date}>{[day.date, day.completed, day.failed, day.running, day.cancelled].map((value, index) => <td key={index} className="p-2">{value}</td>)}</tr>)}</tbody></table></div></details>
+                  <details className="mt-3 text-xs text-text-secondary"><summary className="cursor-pointer">View session counts</summary><div className="overflow-x-auto"><table className="mt-2 w-full text-left tabular-nums"><thead><tr>{["Date", "Completed", "Failed", "Running", "Cancelled", "Interrupted"].map(label => <th key={label} className="p-2">{label}</th>)}</tr></thead><tbody>{outcomeChartData.map(day => <tr key={day.date}>{[day.date, day.completed, day.failed, day.running, day.cancelled, day.interrupted].map((value, index) => <td key={index} className="p-2">{value}</td>)}</tr>)}</tbody></table></div></details>
                 </div>
               ) : <div className="rounded-card border border-border-subtle bg-surface p-5"><h2>Sessions over time</h2><p className="mt-2 text-sm text-text-muted">Run sessions on another day to compare recorded outcomes.</p></div>}
               <FindingsTrend findings={findings} />

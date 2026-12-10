@@ -95,6 +95,8 @@ export interface TargetEvidenceConfig {
   readonly runId?: string;
   readonly screenshots: boolean;
   readonly screenshotMasks: readonly string[];
+  /** PNG captured for the same initial page, viewport, and redaction policy. */
+  readonly visualBaselinePath?: string;
   readonly trace: "off" | "on-failure" | "on";
   readonly screenshotConfig?: {
     readonly initial: boolean;
@@ -128,6 +130,8 @@ export interface TargetEvidenceConfig {
       readonly enabled: boolean;
       readonly provider: string;
       readonly model: string;
+      readonly endpoint?: string;
+      readonly apiKeyEnvVar?: string;
       readonly sendScreenshots: boolean;
       readonly sendDomSnapshots: boolean;
       readonly sendNetworkBodies: boolean;
@@ -177,6 +181,21 @@ export interface JavaTargetConfig {
 }
 
 /**
+ * Explicit post-action evidence required to verify a workflow result.
+ * All supplied expectations must match the state observed after the action.
+ */
+export interface SuccessCriterion {
+  readonly actionKey: string;
+  readonly expectedPath?: string;
+  readonly expectedVisibleTestId?: string;
+  readonly expectedState?: {
+    readonly testId: string;
+    readonly marker: "selected:true" | "selected:false" | "expanded:true" | "expanded:false" |
+      "checked:true" | "checked:false" | "pressed:true" | "pressed:false";
+  };
+}
+
+/**
  * Target application descriptor establishing platform, identity, and boundaries.
  */
 export interface TargetDescriptor {
@@ -198,6 +217,7 @@ export interface TargetDescriptor {
   readonly liveStream?: boolean;
   readonly safety: TargetSafetyConfig;
   readonly auth?: TargetAuthConfig;
+  readonly successCriteria?: readonly SuccessCriterion[];
   readonly evidence?: TargetEvidenceConfig;
   readonly windows?: WindowsTargetConfig;
   readonly macos?: MacosTargetConfig;

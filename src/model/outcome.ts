@@ -68,6 +68,19 @@ export interface SignalEvent {
 }
 
 /**
+ * Explicit evidence for a configured expected state. NOT_VERIFIED is not a
+ * diagnosis of application failure; the state may still be changing.
+ */
+export interface ExpectedOutcomeVerification {
+  readonly status: "VERIFIED" | "NOT_VERIFIED" | "NOT_CONFIGURED";
+  readonly reason: string;
+  readonly observedPath?: string;
+  readonly matchedTestId?: string;
+  readonly matchedStateTestId?: string;
+  readonly matchedStateMarker?: string;
+}
+
+/**
  * Multi-dimensional interaction observation separating execution, UI reaction,
  * correlation, expected-behaviour verification, and error attribution.
  */
@@ -78,6 +91,7 @@ export interface InteractionObservation {
   readonly changeDetected: boolean;
   readonly changeCorrelated: boolean;
   readonly expectedBehaviourVerified: boolean;
+  readonly expectedOutcome?: ExpectedOutcomeVerification;
   readonly attributedErrors: readonly ErrorRecord[];
   readonly attributionConfidence: "HIGH" | "MEDIUM" | "LOW";
   readonly signals: readonly SignalEvent[];

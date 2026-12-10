@@ -42,7 +42,7 @@ export interface NormalizedEvent {
   readonly severity?: "debug" | "info" | "warning" | "error" | "critical";
   readonly source: "application" | "third-party" | "browser-environment" | "crawler-generated" | "safety-policy-blocked" | "test-environment" | "unknown";
   readonly summary: string;
-  readonly rawEvidenceId: string;        // References raw event in store
+  readonly rawEvidenceId: string;        // References a source evidence record; for action-only signals this is the normalized record ID
   readonly detail?: unknown;             // Full normalized payload
 }
 

@@ -7,11 +7,13 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { loadRunEvidence } from "../evidence/store.js";
 import { runLevel1Analysis } from "../brain/analysis/level1/index.js";
+import { analysisFindingToFinding, consolidateFindings } from "../brain/diagnosis.js";
 import { DeterministicEnrichmentProvider } from "../enrichment/deterministic.js";
 import { OpenAICompatibleEnrichmentProvider } from "../enrichment/external.js";
+import { OpenRouterFreeEnrichmentProvider } from "../enrichment/openrouter-free.js";
 import type { EnrichedReport } from "../enrichment/types.js";
 import type { AnalysisResult } from "../brain/analysis/level1/types.js";
-import type { CrawlReport, Finding } from "../model/index.js";
+import type { CrawlReport } from "../model/index.js";
 import type { ActionContext, NormalizedEvent, ConsoleMessageEvidence, ExceptionEvidence, NetworkRequestEvidence } from "../evidence/types.js";
 
 export interface AnalyzeResult {
@@ -82,33 +84,9 @@ export async function runAnalyzeCommand(
           runContext
         ));
 
-      const findings: Finding[] = baseLevel1.findings.map((f, index) => ({
-        id: `level1_${f.ruleId}_${index}`,
-        category: f.category,
-        severity: f.severity,
-        status: "NEW",
-        targetId: evidence.manifest.target.id,
-        elementKey: f.relatedActionIds[0] ?? "run-level",
-        elementName: f.title,
-        elementRole: "application",
-        identityConfidence: "MEDIUM",
-        outcome: "FAIL",
-        reproductionPath: f.relatedActionIds,
-        errorSummary: f.description,
-        attributionConfidence: f.confidence === "high" ? "HIGH" : f.confidence === "medium" ? "MEDIUM" : "LOW",
-        confirmed: f.confidence === "high",
-        evidenceRefs: f.evidenceRefs,
-        limitations: f.limitations,
-        signature: {
-          category: f.category,
-          elementKey: f.relatedActionIds[0] ?? "run-level",
-          targetId: evidence.manifest.target.id,
-          pageContext: evidence.manifest.target.entryPoint,
-          errorClassification: f.ruleId,
-          normalizedErrorMessage: f.title,
-          interactionContext: "reconstructed",
-        },
-      }));
+      const findings = consolidateFindings(baseLevel1.findings.map((finding) => analysisFindingToFinding(
+        finding, evidence.manifest.target.id, evidence.manifest.target.entryPoint,
+      )));
 
       const syntheticReport: CrawlReport = {
         schemaVersion: evidence.manifest.schemaVersion,
@@ -159,19 +137,27 @@ export async function runAnalyzeCommand(
         },
       };
 
-      const hasExternalKey = Boolean(process.env.OPENAI_API_KEY || process.env.DP_CRAWLER_LLM_API_KEY);
-      const provider = hasExternalKey
-        ? new OpenAICompatibleEnrichmentProvider({})
-        : new DeterministicEnrichmentProvider();
-
-      const enriched = await provider.enrich(syntheticReport);
-      level2Result = {
-        status: hasExternalKey ? "completed" : "deterministic-fallback",
-        message: hasExternalKey
-          ? "Level 2 enrichment completed with OpenAICompatibleEnrichmentProvider"
-          : "Level 2 enrichment completed with DeterministicEnrichmentProvider (no external LLM key configured)",
-        enriched,
-      };
+      const keyEnvVar = process.env.OPENAI_API_KEY ? "OPENAI_API_KEY"
+        : process.env.DP_CRAWLER_LLM_API_KEY ? "DP_CRAWLER_LLM_API_KEY"
+          : process.env.OPENROUTER_API_KEY ? "OPENROUTER_API_KEY" : undefined;
+      try {
+        const provider = keyEnvVar === "OPENROUTER_API_KEY"
+          ? new OpenRouterFreeEnrichmentProvider()
+          : keyEnvVar
+          ? new OpenAICompatibleEnrichmentProvider({ apiKeyEnvVar: keyEnvVar,
+            ...(process.env.DPCRAWL_LLM_ENDPOINT ? { endpoint: process.env.DPCRAWL_LLM_ENDPOINT } : {}) })
+          : new DeterministicEnrichmentProvider();
+        const enriched = await provider.enrich(syntheticReport);
+        level2Result = {
+          status: keyEnvVar ? "completed" : "deterministic-fallback",
+          message: keyEnvVar
+            ? "Level 2 advisory enrichment completed with the external provider."
+            : "Level 2 deterministic advisory completed (no external key configured).",
+          enriched,
+        };
+      } catch (error) {
+        level2Result = { status: "failed", message: `Level 2 advisory failed: ${error instanceof Error ? error.message : String(error)}` };
+      }
       await writeFile(
         path.join(outputDir, "findings.level2.json"),
         JSON.stringify(level2Result, null, 2),
