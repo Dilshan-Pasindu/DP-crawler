@@ -24,6 +24,7 @@ export interface TauriWebViewRuntimeProbe {
   readonly runtimeVersion?: string;
   readonly appIdentified: boolean;
   readonly appIdentifier?: string;
+  readonly executablePath?: string;
   readonly cdpAvailable: boolean;
   readonly experimentalWebInspectorNote?: string;
   readonly status: TauriCapabilityStatus;

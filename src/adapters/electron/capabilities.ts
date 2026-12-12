@@ -21,6 +21,7 @@ export const ELECTRON_CDP_CAPABILITIES: AdapterCapabilities = {
   networkObservation: true,
   processMonitoring: false,
   stateRestore: false,
+  fillForm: false,
 };
 
 export interface UnavailableElectronCapability {

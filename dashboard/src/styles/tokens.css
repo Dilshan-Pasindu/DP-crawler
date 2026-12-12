@@ -1,0 +1,318 @@
+:root,
+html.dark {
+  /* ========================================================================
+     COLOR PRIMITIVES
+     ======================================================================== */
+  --bg-canvas: #101216;
+  --bg-surface: #171A20;
+  --bg-surface-raised: #20242C;
+  --bg-sunken: #0A0C11;
+
+  --border-subtle: #1E2430;
+  --border-default: #2A3140;
+  --border-strong: #3A4456;
+
+  --text-primary: #E6E9F0;
+  --text-secondary: #B6BECD;
+  --text-muted: #A7B1C2;
+  --text-inverse: #0B0E14;
+
+  --accent: #3F4EB1;
+  --accent-fg: #9BAAFF;
+  --action-danger: #B91C1C;
+  --action-danger-hover: #991B1B;
+  --overlay: rgba(0, 0, 0, 0.65);
+  --overlay-soft: rgba(0, 0, 0, 0.5);
+  --overlay-strong: rgba(0, 0, 0, 0.95);
+  --on-accent: #FFFFFF;
+  --paper: #FFFFFF;
+  --viewer-hover: rgba(255, 255, 255, 0.1);
+  --viewer-border: rgba(255, 255, 255, 0.2);
+  --viewer-canvas: #0B0E14;
+  --viewer-surface: #11151D;
+  --viewer-mid: #737373;
+  --viewer-muted: #B6BECD;
+  --viewer-secondary: #D3D8E2;
+  --viewer-checker: #22262F;
+  --viewer-checker-alt: #2B303B;
+  --accent-hover: #344199;
+  --accent-muted: rgba(110, 139, 255, 0.12);
+
+  /* ========================================================================
+     SPACING SCALE (4px base grid)
+     ======================================================================== */
+  --space-0: 0;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --space-20: 80px;
+
+  /* ========================================================================
+     TYPOGRAPHY SCALE
+     ======================================================================== */
+  --font-sans: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  --text-xs: 0.75rem;      /* 12px */
+  --text-sm: 0.8125rem;    /* 13px */
+  --text-base: 0.875rem;   /* 14px */
+  --text-lg: 1rem;        /* 16px */
+  --text-xl: 1.25rem;     /* 20px */
+  --text-2xl: 1.5rem;     /* 24px */
+  --text-3xl: 1.875rem;   /* 30px */
+
+  --font-normal: 400;
+  --font-medium: 500;
+  --font-semibold: 600;
+  --font-bold: 700;
+
+  --leading-tight: 1.2;
+  --leading-snug: 1.375;
+  --leading-normal: 1.5;
+  --leading-relaxed: 1.625;
+
+  /* ========================================================================
+     ELEVATION / SHADOWS
+     ======================================================================== */
+  --shadow-0: none;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.3), 0 1px 1px rgba(0, 0, 0, 0.2);
+  --shadow-2: 0 4px 8px rgba(0, 0, 0, 0.3), 0 2px 4px rgba(0, 0, 0, 0.2);
+  --shadow-3: 0 12px 24px rgba(0, 0, 0, 0.35), 0 4px 8px rgba(0, 0, 0, 0.2);
+  --shadow-4: 0 24px 48px rgba(0, 0, 0, 0.4), 0 8px 16px rgba(0, 0, 0, 0.25);
+
+  /* Colored status shadows for emphasis */
+  --shadow-success: 0 0 0 1px var(--status-success-border), 0 4px 12px rgba(16, 185, 129, 0.15);
+  --shadow-warning: 0 0 0 1px var(--status-warning-border), 0 4px 12px rgba(245, 158, 11, 0.15);
+  --shadow-danger: 0 0 0 1px var(--status-danger-border), 0 4px 12px rgba(239, 68, 68, 0.15);
+  --shadow-info: 0 0 0 1px var(--status-info-border), 0 4px 12px rgba(59, 130, 246, 0.15);
+  --shadow-accent: 0 0 0 1px var(--accent), 0 4px 12px rgba(110, 139, 255, 0.2);
+
+  /* ========================================================================
+     BORDER RADIUS
+     ======================================================================== */
+  --radius-sm: 4px;
+  --radius-control: 6px;
+  --radius-card: 8px;
+  --radius-dialog: 12px;
+  --radius-full: 9999px;
+
+  /* ========================================================================
+     MOTION TOKENS
+     ======================================================================== */
+  --duration-instant: 0ms;
+  --duration-fast: 150ms;
+  --duration-normal: 150ms;
+  --duration-slow: 200ms;
+  --duration-slower: 200ms;
+
+  --ease-linear: linear;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  /* ========================================================================
+     STATUS TOKENS (WCAG AA contrast compliant)
+     ======================================================================== */
+  --status-success-fg: #34D399;
+  --status-success-bg: rgba(16, 185, 129, 0.14);
+  --status-success-border: rgba(52, 211, 153, 0.35);
+
+  --status-warning-fg: #FBBF24;
+  --status-warning-bg: rgba(245, 158, 11, 0.14);
+  --status-warning-border: rgba(251, 191, 36, 0.35);
+
+  --status-danger-fg: #F87171;
+  --status-danger-bg: rgba(239, 68, 68, 0.14);
+  --status-danger-border: rgba(248, 113, 113, 0.35);
+
+  --status-info-fg: #60A5FA;
+  --status-info-bg: rgba(59, 130, 246, 0.14);
+  --status-info-border: rgba(96, 165, 250, 0.35);
+
+  --status-neutral-fg: #BBC2CD;
+  --status-neutral-bg: rgba(156, 163, 175, 0.12);
+  --status-neutral-border: rgba(156, 163, 175, 0.28);
+
+  /* ========================================================================
+     SEVERITY TOKENS (colorblind-safe + icon/text paired)
+     ======================================================================== */
+  --severity-critical-fg: #FB7185;
+  --severity-critical-bg: rgba(244, 63, 94, 0.16);
+  --severity-critical-border: rgba(251, 113, 133, 0.4);
+
+  --severity-high-fg: #FB923C;
+  --severity-high-bg: rgba(249, 115, 22, 0.15);
+  --severity-high-border: rgba(251, 146, 60, 0.38);
+
+  --severity-medium-fg: #FACC15;
+  --severity-medium-bg: rgba(234, 179, 8, 0.14);
+  --severity-medium-border: rgba(250, 204, 21, 0.35);
+
+  --severity-low-fg: #38BDF8;
+  --severity-low-bg: rgba(14, 165, 233, 0.14);
+  --severity-low-border: rgba(56, 189, 248, 0.35);
+
+  --severity-info-fg: #A3ACBD;
+  --severity-info-bg: rgba(163, 172, 189, 0.12);
+  --severity-info-border: rgba(163, 172, 189, 0.28);
+
+  /* ========================================================================
+     CHART PALETTES
+     ======================================================================== */
+  /* Categorical (Okabe-Ito inspired, colorblind-safe) */
+  --chart-1: #6E8BFF;
+  --chart-2: #34D399;
+  --chart-3: #FBBF24;
+  --chart-4: #FB923C;
+  --chart-5: #C084FC;
+  --chart-6: #F87171;
+  --chart-7: #60A5FA;
+  --chart-8: #A3E635;
+
+  /* Sequential (viridis-inspired) */
+  --seq-1: #0D0887;
+  --seq-2: #47039F;
+  --seq-3: #7301A8;
+  --seq-4: #9C179E;
+  --seq-5: #BD3786;
+  --seq-6: #D8576B;
+  --seq-7: #ED7953;
+  --seq-8: #FA9E3B;
+  --seq-9: #F0C929;
+
+  /* Diverging (RdBu-inspired) */
+  --div-neg-3: #B2182B;
+  --div-neg-2: #D6604D;
+  --div-neg-1: #F4A582;
+  --div-mid: #F7F7F7;
+  --div-pos-1: #92C5DE;
+  --div-pos-2: #4393C3;
+  --div-pos-3: #2166AC;
+
+  /* ========================================================================
+     DENSITY TOKENS
+     ======================================================================== */
+  --row-height: 40px;
+  --cell-py: 8px;
+  --cell-px: 12px;
+  --icon-sm: 14px;
+  --icon-md: 18px;
+  --icon-lg: 24px;
+}
+
+html.light {
+  --bg-canvas: #F6F8FB;
+  --bg-surface: #FFFFFF;
+  --bg-surface-raised: #F1F4F9;
+  --bg-sunken: #ECEFF5;
+
+  --border-subtle: #E2E7F0;
+  --border-default: #CBD4E1;
+  --border-strong: #9CA3AF;
+
+  --text-primary: #111827;
+  --text-secondary: #374151;
+  --text-muted: #525E70;
+  --text-inverse: #FFFFFF;
+
+  --accent: #3B5BDB;
+  --accent-fg: #3B5BDB;
+  --accent-hover: #2F4BC4;
+  --accent-muted: rgba(59, 91, 219, 0.10);
+
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.05), 0 1px 1px rgba(0, 0, 0, 0.04);
+  --shadow-2: 0 4px 8px rgba(0, 0, 0, 0.06), 0 2px 4px rgba(0, 0, 0, 0.04);
+  --shadow-3: 0 12px 24px rgba(0, 0, 0, 0.08), 0 4px 8px rgba(0, 0, 0, 0.05);
+  --shadow-4: 0 24px 48px rgba(0, 0, 0, 0.1), 0 8px 16px rgba(0, 0, 0, 0.06);
+
+  --shadow-success: 0 0 0 1px var(--status-success-border), 0 4px 12px rgba(4, 120, 87, 0.1);
+  --shadow-warning: 0 0 0 1px var(--status-warning-border), 0 4px 12px rgba(180, 83, 9, 0.1);
+  --shadow-danger: 0 0 0 1px var(--status-danger-border), 0 4px 12px rgba(185, 28, 28, 0.1);
+  --shadow-info: 0 0 0 1px var(--status-info-border), 0 4px 12px rgba(29, 78, 216, 0.1);
+  --shadow-accent: 0 0 0 1px var(--accent), 0 4px 12px rgba(59, 91, 219, 0.15);
+
+  --status-success-fg: #065F46;
+  --status-success-bg: rgba(4, 120, 87, 0.10);
+  --status-success-border: rgba(4, 120, 87, 0.28);
+
+  --status-warning-fg: #854009;
+  --status-warning-bg: rgba(180, 83, 9, 0.10);
+  --status-warning-border: rgba(180, 83, 9, 0.28);
+
+  --status-danger-fg: #B91C1C;
+  --status-danger-bg: rgba(185, 28, 28, 0.10);
+  --status-danger-border: rgba(185, 28, 28, 0.28);
+
+  --status-info-fg: #1D4ED8;
+  --status-info-bg: rgba(29, 78, 216, 0.10);
+  --status-info-border: rgba(29, 78, 216, 0.28);
+
+  --status-neutral-fg: #4B5563;
+  --status-neutral-bg: rgba(75, 85, 99, 0.10);
+  --status-neutral-border: rgba(75, 85, 99, 0.25);
+
+  --severity-critical-fg: #BE123C;
+  --severity-critical-bg: rgba(190, 18, 60, 0.10);
+  --severity-critical-border: rgba(190, 18, 60, 0.30);
+
+  --severity-high-fg: #9A3412;
+  --severity-high-bg: rgba(194, 65, 12, 0.10);
+  --severity-high-border: rgba(194, 65, 12, 0.30);
+
+  --severity-medium-fg: #854D0E;
+  --severity-medium-bg: rgba(161, 98, 7, 0.10);
+  --severity-medium-border: rgba(161, 98, 7, 0.30);
+
+  --severity-low-fg: #0369A1;
+  --severity-low-bg: rgba(3, 105, 161, 0.10);
+  --severity-low-border: rgba(3, 105, 161, 0.30);
+
+  --severity-info-fg: #4B5563;
+  --severity-info-bg: rgba(75, 85, 99, 0.10);
+  --severity-info-border: rgba(75, 85, 99, 0.25);
+}
+
+/* ========================================================================
+   DENSITY MODES
+   ======================================================================== */
+[data-density="compact"] {
+  --row-height: 30px;
+  --cell-py: 4px;
+  --cell-px: 8px;
+  --icon-sm: 12px;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+}
+
+/* ========================================================================
+   FOCUS RING (WCAG AA)
+   ======================================================================== */
+:root {
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+  --focus-ring-color: var(--accent);
+}
+
+/* ========================================================================
+   Z-INDEX SCALE
+   ======================================================================== */
+:root {
+  --z-dropdown: 100;
+  --z-sticky: 200;
+  --z-fixed: 300;
+  --z-modal-backdrop: 400;
+  --z-modal: 500;
+  --z-popover: 600;
+  --z-tooltip: 700;
+  --z-toast: 800;
+}

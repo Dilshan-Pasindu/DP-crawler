@@ -21,6 +21,19 @@ pnpm build
 ./dist/cli.js --help
 ```
 
+## OpenRouter key for Level 2
+
+Copy the root [`.env.example`](.env.example) to `.env`, then set `OPENROUTER_API_KEY` in `.env`. Keep the real key out of `.env.example` and Git. The root `.env` is ignored by Git; `pnpm api:dev` and `pnpm worker:start` load it at process startup with Node's `--env-file-if-exists`. Restart the process after changing the key. For a remote crawl, create `.env` on the **worker PC**; the dashboard form only saves the variable name, never its value.
+
+```bash
+cp .env.example .env
+chmod 600 .env
+# Edit .env and set OPENROUTER_API_KEY to your real key.
+pnpm api:dev
+```
+
+The CLI does not load `.env` automatically. To use the file with a built CLI command, run `node --env-file=.env dist/cli.js enrich reports/report.json --provider openrouter-free`.
+
 ## CLI Commands
 
 | Command | Purpose | Notable Flags & Exit Codes |
@@ -31,7 +44,7 @@ pnpm build
 | `dpcrawl auth` | Manage/verify profile authentication state without saving plaintext passwords | `--config <file> --profile <name>` |
 | `dpcrawl accept` | Print suggested baseline acceptance JSON from an existing report for human review | `--from-report <report.json>` |
 | `dpcrawl scenario` | Execute a deterministic multi-step scenario gated by `evaluateSafety()` | `--config <file> --profile <name> --scenario <file>` (`2` on `RUN_BLOCKED`, `1` on failure) |
-| `dpcrawl enrich` | Post-crawl clustering and advisory remediation output without mutating `report.json` | `<report.json> [--provider deterministic\|openai-compatible] [--out <file>] [--md <file>]` |
+| `dpcrawl enrich` | Post-crawl clustering and advisory remediation output without mutating `report.json` | `<report.json> [--provider deterministic\|openai-compatible\|openrouter-free] [--out <file>] [--md <file>]` |
 
 ## Platform Validation Status
 

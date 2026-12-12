@@ -10,7 +10,8 @@ export type UIAction =
   | { readonly type: "expand" }
   | { readonly type: "collapse" }
   | { readonly type: "focus" }
-  | { readonly type: "scroll"; readonly direction?: "down" | "up"; readonly amount?: number };
+  | { readonly type: "scroll"; readonly direction?: "down" | "up"; readonly amount?: number }
+  | { readonly type: "fillForm"; readonly formKey: string; readonly fieldValues: Readonly<Record<string, string>> };
 
 export type UIActionType = UIAction["type"];
 
@@ -31,5 +32,7 @@ export function describeAction(action: UIAction): string {
       return `${action.type}:${action.value}`;
     case "scroll":
       return `scroll:${action.direction ?? "down"}`;
+    case "fillForm":
+      return `fillForm:${action.formKey}`;
   }
 }

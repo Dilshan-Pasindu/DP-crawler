@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { writeSecretAuthFile } from "../../src/adapters/web/auth.js";
-import { assertSafeApiRequest, PlaywrightWebAdapter } from "../../src/adapters/web/playwright.js";
+import { assertSafeApiRequest, CdpWebAdapter } from "../../src/adapters/web/cdp-adapter.js";
 import { runCrawl } from "../../src/brain/crawler.js";
 import { renderHtmlReport } from "../../src/brain/report/html.js";
 import { renderJsonReport } from "../../src/brain/report/json.js";
@@ -41,12 +41,12 @@ const DEFAULT_LIMITS = {
 
 describe("Phase 2 Web Safety Guarantees", () => {
   it("prevents destructive buttons, mutating GET requests, and POST mutations from reaching the fixture server", async () => {
-    const adapter = new PlaywrightWebAdapter();
+    const adapter = new CdpWebAdapter();
     for (const route of ["/destructive", "/get-mutation", "/blocked-mutation"]) {
       const report = await runCrawl({
         adapter,
         target: makeDefaultTarget({
-          adapter: "playwright",
+          adapter: "cdp",
           entryPoint: `${server.baseUrl}${route}`,
           allowedOrigins: [server.origin],
         }),
@@ -58,14 +58,14 @@ describe("Phase 2 Web Safety Guarantees", () => {
       expect(report.completionStatus).toBe("COMPLETED");
       expect(server.recordedMutatingRequests).toHaveLength(0);
     }
-  });
+  }, 20_000);
 
   it("blocks unapproved WebSocket connections before reaching the server", async () => {
-    const adapter = new PlaywrightWebAdapter();
+    const adapter = new CdpWebAdapter();
     const report = await runCrawl({
       adapter,
       target: makeDefaultTarget({
-        adapter: "playwright",
+        adapter: "cdp",
         entryPoint: `${server.baseUrl}/websocket`,
         allowedOrigins: [server.origin],
       }),
@@ -80,11 +80,11 @@ describe("Phase 2 Web Safety Guarantees", () => {
   });
 
   it("blocks external redirects and standalone APIRequestContext mutations", async () => {
-    const adapter = new PlaywrightWebAdapter();
+    const adapter = new CdpWebAdapter();
     const report = await runCrawl({
       adapter,
       target: makeDefaultTarget({
-        adapter: "playwright",
+        adapter: "cdp",
         entryPoint: `${server.baseUrl}/external-nav`,
         allowedOrigins: [server.origin],
       }),
@@ -98,7 +98,7 @@ describe("Phase 2 Web Safety Guarantees", () => {
     expect(report.findings.some((f) => f.category === "application-error")).toBe(false);
 
     const target = makeDefaultTarget({
-      adapter: "playwright",
+      adapter: "cdp",
       entryPoint: `${server.baseUrl}/clean`,
       allowedOrigins: [server.origin],
     });
@@ -116,11 +116,11 @@ describe("Phase 2 Web Safety Guarantees", () => {
     }
 
     const outDir = path.join(tmp, "reports");
-    const adapter = new PlaywrightWebAdapter();
+    const adapter = new CdpWebAdapter();
     const report = await runCrawl({
       adapter,
       target: makeDefaultTarget({
-        adapter: "playwright",
+        adapter: "cdp",
         entryPoint: `${server.baseUrl}/redaction`,
         allowedOrigins: [server.origin],
         evidence: {

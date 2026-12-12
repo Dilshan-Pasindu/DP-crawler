@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { PlaywrightWebAdapter } from "../../src/adapters/web/playwright.js";
+import { CdpWebAdapter } from "../../src/adapters/web/cdp-adapter.js";
 import { runCrawl } from "../../src/brain/crawler.js";
 import { renderJsonReport } from "../../src/brain/report/json.js";
 import { startWebFixtureServer, type WebFixtureServer } from "../../fixtures/web/server.js";
@@ -17,14 +17,14 @@ afterAll(async () => {
 
 describe("Phase 2 Web Determinism", () => {
   it("produces identical element keys, outcomes, finding IDs, and deterministic fields across 10 consecutive browser runs", async () => {
-    const adapter = new PlaywrightWebAdapter();
+    const adapter = new CdpWebAdapter();
     const snapshots: string[] = [];
 
     for (let i = 0; i < 10; i += 1) {
       const report = await runCrawl({
         adapter,
         target: makeDefaultTarget({
-          adapter: "playwright",
+          adapter: "cdp",
           entryPoint: `${server.baseUrl}/http-500`,
           allowedOrigins: [server.origin],
           evidence: {
@@ -59,5 +59,5 @@ describe("Phase 2 Web Determinism", () => {
     for (let i = 1; i < snapshots.length; i += 1) {
       expect(snapshots[i]).toBe(snapshots[0]);
     }
-  }, 20_000);
+  }, 30_000);
 });

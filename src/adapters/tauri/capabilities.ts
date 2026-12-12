@@ -21,11 +21,12 @@ export const TAURI_WINDOWS_WEBVIEW2_CAPABILITIES: AdapterCapabilities = {
   networkObservation: true,
   processMonitoring: false,
   stateRestore: false,
+  fillForm: false,
 };
 
 /**
- * Capabilities for macOS Tauri WKWebView in Phase 4 (external CDP unsupported;
- * AXUIElement native shell inspection belongs to Phase 5).
+ * Renderer capabilities before a session opens. A verified native fallback
+ * reports its actual AXUIElement capabilities on the opened session instead.
  */
 export const TAURI_MACOS_WKWEBVIEW_CAPABILITIES: AdapterCapabilities = {
   discovery: false,
@@ -44,6 +45,7 @@ export const TAURI_MACOS_WKWEBVIEW_CAPABILITIES: AdapterCapabilities = {
   networkObservation: false,
   processMonitoring: false,
   stateRestore: false,
+  fillForm: false,
 };
 
 export function getCapabilitiesForTauriPlatform(platform: Platform): AdapterCapabilities {
@@ -52,7 +54,7 @@ export function getCapabilitiesForTauriPlatform(platform: Platform): AdapterCapa
     : TAURI_MACOS_WKWEBVIEW_CAPABILITIES;
 }
 
-export function getTauriSafetyProtections(platform: Platform): readonly SafetyProtection[] {
+export function getTauriSafetyProtections(platform: Platform, nativeAxActive = false): readonly SafetyProtection[] {
   if (platform === "windows") {
     return [
       { name: "http-interception", active: true, required: true },
@@ -81,9 +83,9 @@ export function getTauriSafetyProtections(platform: Platform): readonly SafetyPr
     },
     {
       name: "macos-axuielement-shell",
-      active: false,
+      active: nativeAxActive,
       required: false,
-      reason: "UNAVAILABLE: native macOS AXUIElement adapter scheduled for Phase 5",
+      ...(!nativeAxActive ? { reason: "UNAVAILABLE: no verified native macOS AXUIElement session is attached" } : {}),
     },
     {
       name: "tauri-rust-invoke-bridge-guard",

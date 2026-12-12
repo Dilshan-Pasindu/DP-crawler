@@ -1,6 +1,13 @@
 const http = require('node:http');
 const { app, BrowserWindow, dialog, ipcMain, Menu } = require('electron');
 
+// Disable hardware acceleration for headless/CI stability
+app.disableHardwareAcceleration();
+// Run in headless mode if requested (for CI/automated testing)
+if (process.env.DP_ELECTRON_HEADLESS === '1') {
+  app.commandLine.appendSwitch('headless', 'new');
+}
+
 let ipcCallCount = 0;
 
 app.whenReady().then(() => {
@@ -30,6 +37,12 @@ app.whenReady().then(() => {
       contextIsolation: false,
     },
   });
+
+  // Open DevTools to expose browser target for CDP automation
+  // This is needed for CDP clients that require browser target for Runtime evaluation
+  if (process.env.DP_ELECTRON_HEADLESS === '1') {
+    mainWindow.webContents.openDevTools({ mode: 'detach' });
+  }
 
   mainWindow.webContents.setWindowOpenHandler(() => ({
     action: 'allow',

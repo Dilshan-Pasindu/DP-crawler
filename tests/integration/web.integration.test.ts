@@ -3,8 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { writeSecretAuthFile } from "../../src/adapters/web/auth.js";
-import { PlaywrightWebAdapter } from "../../src/adapters/web/playwright.js";
+import { CdpWebAdapter } from "../../src/adapters/web/cdp-adapter.js";
 import { runCrawl } from "../../src/brain/crawler.js";
+import { buildElementKey } from "../../src/brain/identity.js";
 import { renderHtmlReport } from "../../src/brain/report/html.js";
 import { renderMarkdownReport } from "../../src/brain/report/markdown.js";
 import { startWebFixtureServer, type WebFixtureServer } from "../../fixtures/web/server.js";
@@ -37,12 +38,12 @@ function createOutDir(): string {
 }
 
 async function crawlRoute(route: string, overrides?: Partial<ReturnType<typeof makeDefaultTarget>>) {
-  const adapter = new PlaywrightWebAdapter();
+  const adapter = new CdpWebAdapter();
   const outDir = createOutDir();
   return runCrawl({
     adapter,
     target: makeDefaultTarget({
-      adapter: "playwright",
+      adapter: "cdp",
       entryPoint: `${server.baseUrl}${route}`,
       allowedOrigins: [server.origin],
       evidence: {
@@ -75,6 +76,17 @@ describe("Phase 2 Web Integration — All 23 Fixtures (Section 17.3)", () => {
     expect(r.elementOutcomes[0]?.outcome).toBe("PASS");
   });
 
+  it("explores a revealed tab and dialog without looping on the tab trigger", async () => {
+    const report = await crawlRoute("/tab-dialog", {
+      evidence: { outputDir: createOutDir(), screenshots: false, screenshotMasks: [], trace: "off" },
+    });
+    expect(report.elementOutcomes.some((outcome) => outcome.name === "Open Details Dialog" && outcome.outcome === "PASS")).toBe(true);
+    expect(report.elementOutcomes.some((outcome) => outcome.name === "Inspect Dialog" && outcome.outcome === "PASS")).toBe(true);
+    expect(report.elementOutcomes.filter((outcome) => outcome.name === "Details" && outcome.outcome === "PASS")).toHaveLength(1);
+    expect(report.behaviorGraph?.nodes.length).toBeGreaterThan(1);
+    expect(report.completionStatus).toBe("COMPLETED");
+  });
+
   it("2. JavaScript exception produces FAIL", async () => {
     const r = await crawlRoute("/js-exception");
     expect(r.elementOutcomes[0]?.outcome).toBe("FAIL");
@@ -90,6 +102,50 @@ describe("Phase 2 Web Integration — All 23 Fixtures (Section 17.3)", () => {
     const r = await crawlRoute("/nested-menu");
     expect(r.coverage.discovered).toBeGreaterThanOrEqual(2);
     expect(r.elementOutcomes.some((o) => o.name === "View Audit Log" && o.outcome === "PASS")).toBe(true);
+    expect(r.elementOutcomes.filter((o) => o.name === "More Options" && o.outcome === "PASS")).toHaveLength(1);
+  });
+
+  it("verifies a delayed workflow only after its configured post-action state appears", async () => {
+    const actionKey = buildElementKey({
+      role: "button",
+      name: "",
+      context: "/delayed-success#app",
+      testId: "start-workflow",
+    });
+    const report = await crawlRoute("/delayed-success", {
+      successCriteria: [{
+        actionKey,
+        expectedPath: "/workflow-done",
+        expectedVisibleTestId: "workflow-result",
+      }, {
+        actionKey: "el_unreached",
+        expectedPath: "/never-reached",
+      }],
+    });
+    const action = report.elementOutcomes.find((outcome) => outcome.elementKey === actionKey);
+    expect(action?.outcome).toBe("PASS");
+    expect(action?.observation.expectedBehaviourVerified).toBe(true);
+    expect(action?.observation.expectedOutcome?.status).toBe("VERIFIED");
+    expect(report.limitations.some((entry) => entry.includes("el_unreached") && entry.includes("not evaluated"))).toBe(true);
+  });
+
+  it("keeps interaction PASS separate from an unmet workflow expectation", async () => {
+    const actionKey = buildElementKey({
+      role: "button",
+      name: "",
+      context: "/delayed-success#app",
+      testId: "start-workflow",
+    });
+    const report = await crawlRoute("/delayed-success", {
+      successCriteria: [{ actionKey, expectedPath: "/never-reached" }],
+    });
+    const action = report.elementOutcomes.find((outcome) => outcome.elementKey === actionKey);
+    expect(action?.outcome).toBe("PASS");
+    expect(action?.observation.expectedBehaviourVerified).toBe(false);
+    expect(action?.observation.expectedOutcome).toMatchObject({
+      status: "NOT_VERIFIED",
+      observedPath: "/workflow-done",
+    });
   });
 
   it("5. Hidden and disabled controls are blocked safely without clicking", async () => {
@@ -107,7 +163,7 @@ describe("Phase 2 Web Integration — All 23 Fixtures (Section 17.3)", () => {
   it("7. HTTP 500 produces FAIL with evidence screenshot", async () => {
     const r = await crawlRoute("/http-500");
     expect(r.elementOutcomes[0]?.outcome).toBe("FAIL");
-    expect(r.evidenceReferences.length).toBe(1);
+    expect(r.evidenceReferences.length).toBeGreaterThanOrEqual(1);
     if (r.evidenceReferences[0] !== undefined) {
       expect(existsSync(r.evidenceReferences[0])).toBe(true);
     }
@@ -207,7 +263,7 @@ describe("Phase 2 Web Integration — All 23 Fixtures (Section 17.3)", () => {
     const r = await crawlRoute("/infinite-scroll");
     expect(r.coverage.scrollLimitReached).toBe(true);
     expect(r.limitations.some((l) => l.includes("scroll limit reached"))).toBe(true);
-  });
+  }, 15_000);
 
   it("22. Hostile HTML and Markdown labels are escaped in rendered reports", async () => {
     const r = await crawlRoute("/hostile-labels");

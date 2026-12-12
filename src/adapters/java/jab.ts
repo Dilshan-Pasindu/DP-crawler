@@ -263,7 +263,8 @@ export class JavaAccessBridgeAdapter implements PlatformAdapter {
           expand: helperCaps.expand,
           collapse: helperCaps.collapse,
           focus: helperCaps.focus,
-          screenshots: helperCaps.screenshots,
+          // The native helper has no verified pixel-masking contract; do not expose raw desktop captures.
+          screenshots: false,
           accessibilityEvents: helperCaps.accessibilityEvents,
           stateRestore: helperCaps.stateRestore,
         },

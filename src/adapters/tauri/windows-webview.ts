@@ -1,7 +1,10 @@
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { chromium, type Browser, type Page } from "playwright";
 import { PNG } from "pngjs";
+import { CDPBrowser } from "../web/cdp/browser.js";
+import type { Browser, Page } from "../web/cdp/types.js";
+import { CDPBrowserContext } from "../web/cdp/context.js";
+import { CDPPage } from "../web/cdp/page.js";
 import {
   RunBlockedError,
   type AdapterInfo,
@@ -18,6 +21,7 @@ import { discoverWebSnapshot } from "../web/discovery.js";
 import { executeWebAction, resolveAndVerifyWebNode } from "../web/interaction.js";
 import { installNetworkGuard } from "../web/network-guard.js";
 import { WebSignalCollector } from "../web/signals.js";
+import { resolveScreenshotMasks } from "../web/screenshot-masks.js";
 import { getTauriSafetyProtections } from "./capabilities.js";
 import type {
   TauriEndpointValidation,
@@ -141,7 +145,7 @@ export const windowsTauriBridge: TauriPlatformBridge = {
 
     let browser: Browser;
     try {
-      browser = await chromium.connectOverCDP(endpoint.endpointUrl);
+      browser = await CDPBrowser.connectOverCDP(endpoint.endpointUrl);
     } catch (err) {
       throw new RunBlockedError(
         "WEBVIEW2_ATTACH_FAILED",
@@ -155,12 +159,14 @@ export const windowsTauriBridge: TauriPlatformBridge = {
     });
 
     try {
-      const context = browser.contexts()[0];
+      const contexts = browser.contexts() as unknown as CDPBrowserContext[];
+      const context = contexts[0];
       if (context === undefined) {
         throw new RunBlockedError("WEBVIEW2_NO_CONTEXT", "WebView2 target exposed no browser contexts.");
       }
 
-      const page: Page | undefined = context.pages()[0];
+      const pages = context.pages() as unknown as CDPPage[];
+      const page = pages[0];
       if (page === undefined) {
         throw new RunBlockedError("WEBVIEW2_NO_PAGE", "WebView2 target has no active page.");
       }
@@ -233,7 +239,7 @@ export const windowsTauriBridge: TauriPlatformBridge = {
           mkdirSync(evidenceRunDir, { recursive: true });
           const safeLabel = label.replace(/[^a-zA-Z0-9_-]/g, "_");
           const outPath = path.join(evidenceRunDir, `${safeLabel}.png`);
-          const maskLocators = (target.evidence?.screenshotMasks ?? []).map((s) => page.locator(s));
+          const { locators: maskLocators } = await resolveScreenshotMasks(page, target.evidence?.screenshotMasks);
           const buf = await page.screenshot({ mask: maskLocators });
           PNG.sync.read(buf);
           writeFileSync(outPath, buf);

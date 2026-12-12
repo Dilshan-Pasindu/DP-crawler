@@ -16,16 +16,17 @@ export const MACOS_AX_CAPABILITIES: AdapterCapabilities = {
   keyboard: false,
   pointer: false,
   scrolling: true,
-  screenshots: true,
+  screenshots: false,
   accessibilityEvents: true,
   networkObservation: false,
   processMonitoring: true,
   stateRestore: false,
+  fillForm: false,
 };
 
 export const MACOS_AX_LIMITATIONS: readonly string[] = [
   "Native macOS AXUIElement requires Accessibility permission (AXIsProcessTrusted() == true) and an unlocked interactive WindowServer session.",
-  "Window screenshot capture requires Screen Recording permission (CGPreflightScreenCaptureAccess()); when unavailable, screenshots degrade cleanly to null.",
+  "Native screenshots are unsupported until the helper can verify sensitive-region masking; raw desktop pixels are not captured.",
   "Browser HTTP/WebSocket interception is UNAVAILABLE for native AppKit operations.",
 ];
 

@@ -183,8 +183,9 @@ export function evaluateSafety(params: {
   readonly action: UIAction;
   readonly capabilities: AdapterCapabilities;
   readonly activeProcessIdentity?: string;
+  readonly humanAuthorizedInput?: boolean;
 }): SafetyEvaluationResult {
-  const { target, node, action, capabilities, activeProcessIdentity } = params;
+  const { target, node, action, capabilities, activeProcessIdentity, humanAuthorizedInput = false } = params;
   const { safety } = target;
   const candidateFields = [
     node.name,
@@ -237,6 +238,18 @@ export function evaluateSafety(params: {
       ruleLayer: "target-restriction",
       reason: `Destination outside allowedOrigins: ${node.destination}`,
     };
+  }
+
+  if (node.destination && safety.allowExternalNavigation === false) {
+    try {
+      if (new URL(node.destination, target.entryPoint).origin !== new URL(target.entryPoint).origin) {
+        return { allowed: false, ruleLayer: "target-restriction", reason: "External navigation is disabled; enable it and list the destination origin explicitly" };
+      }
+    } catch { /* Non-URL native destinations are checked by their adapter. */ }
+  }
+  if (!humanAuthorizedInput && safety.allowFormSubmission === false &&
+      (action.type === "fillForm" || (action.type === "invoke" && node.inputType === "submit"))) {
+    return { allowed: false, ruleLayer: "target-restriction", reason: "Automatic form submissions are disabled; use a human input request or explicitly permit the form" };
   }
 
   const targetMatches = findMatchedTerms(candidateFields, safety.targetDenyTerms);
@@ -298,6 +311,14 @@ export function evaluateSafety(params: {
   );
 
   if (risk.risky) {
+    if (humanAuthorizedInput) {
+      return {
+        allowed: true,
+        ruleLayer: "exception",
+        reason: "Human-in-the-loop input explicitly authorized by operator",
+      };
+    }
+
     const envVerified =
       safety.verificationLevel === "HIGH" || safety.verificationLevel === "MEDIUM";
 

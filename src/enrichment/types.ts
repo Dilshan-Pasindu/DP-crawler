@@ -1,6 +1,6 @@
 import type { CrawlReport, FindingCategory, FindingSeverity } from "../model/index.js";
 
-export type EnrichmentProviderKind = "deterministic" | "openai-compatible";
+export type EnrichmentProviderKind = "deterministic" | "openai-compatible" | "openrouter-free";
 
 export interface EnrichedFindingSummary {
   readonly findingId: string;
@@ -10,6 +10,7 @@ export interface EnrichedFindingSummary {
   readonly rootCauseTheme: string;
   readonly remediationHint: string;
   readonly reproSummary: string;
+  readonly supportingEvidenceRefs?: readonly string[];
 }
 
 export interface EnrichmentCluster {

@@ -5,7 +5,7 @@ import type { AdapterKind, Platform, TargetDescriptor } from "./model/index.js";
 
 const PlatformSchema = z.enum(["web", "windows", "macos", "java-windows", "java-macos"]);
 const AdapterKindSchema = z.enum([
-  "playwright",
+  "cdp",
   "electron-cdp",
   "tauri-webview",
   "windows-uia",
@@ -19,6 +19,20 @@ const ExceptionRuleSchema = z.object({
   action: z.enum(["invoke", "setValue", "toggle", "select", "expand", "collapse", "focus", "scroll"]),
   reason: z.string().min(3),
 });
+
+const SuccessCriterionSchema = z.object({
+  actionKey: z.string().min(1),
+  expectedPath: z.string().startsWith("/").optional(),
+  expectedVisibleTestId: z.string().min(1).optional(),
+  expectedState: z.object({
+    testId: z.string().min(1),
+    marker: z.enum(["selected:true", "selected:false", "expanded:true", "expanded:false",
+      "checked:true", "checked:false", "pressed:true", "pressed:false"]),
+  }).optional(),
+}).refine(
+  (criterion) => criterion.expectedPath !== undefined || criterion.expectedVisibleTestId !== undefined || criterion.expectedState !== undefined,
+  "A success criterion requires an expected path, visible test ID, or state marker.",
+);
 
 const TargetSchema = z.object({
   id: z.string().min(1).optional(),
@@ -47,6 +61,7 @@ const TargetSchema = z.object({
 const LimitsSchema = z
   .object({
     maxDepth: z.number().int().min(0).max(20).default(3),
+    maxPages: z.number().int().min(1).max(1000).default(50),
     maxInteractions: z.number().int().min(1).max(10_000).default(200),
     maxRunMinutes: z.number().positive().max(240).default(30),
     maxElementRetries: z.number().int().min(0).max(5).default(1),
@@ -56,6 +71,8 @@ const LimitsSchema = z
 
 const SafetySchema = z
   .object({
+    allowFormSubmission: z.boolean().optional(),
+    allowExternalNavigation: z.boolean().optional(),
     confirmRemote: z.boolean().default(false),
     testDataConfirmed: z.boolean().default(false),
     verificationLevel: z.enum(["HIGH", "MEDIUM", "LOW", "NONE"]).default("NONE"),
@@ -65,7 +82,7 @@ const SafetySchema = z
     profileDenyTerms: z.array(z.string()).default([]),
     exceptions: z.array(ExceptionRuleSchema).default([]),
     allowHttpMutations: z
-      .array(z.object({ method: z.string().min(1), endpoint: z.string().min(1), reason: z.string().min(1) }))
+      .array(z.object({ method: z.string().min(1), endpoint: z.string().min(1), reason: z.string().min(1), match: z.enum(["exact", "contains"]).optional() }))
       .default([]),
     denyEndpoints: z
       .array(z.object({ endpoint: z.string().min(1), reason: z.string().min(1) }))
@@ -87,12 +104,83 @@ const AuthSchema = z
   })
   .default({});
 
+const ScreenshotSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    initial: z.boolean().default(true),
+    beforeAction: z.boolean().default(true),
+    afterAction: z.boolean().default(true),
+    onError: z.boolean().default(true),
+    fullPage: z.boolean().default(false),
+    elementRegion: z.boolean().default(true),
+    redactSensitiveRegions: z.boolean().default(true),
+    quality: z.number().int().min(1).max(100).default(85),
+    format: z.enum(["png", "jpeg"]).default("png"),
+  })
+  .default({});
+
+const DiagnosticsSchema = z
+  .object({
+    console: z.boolean().default(true),
+    exceptions: z.boolean().default(true),
+    network: z.boolean().default(true),
+    navigation: z.boolean().default(true),
+    websocketMetadata: z.boolean().default(true),
+    captureRequestBodies: z.boolean().default(false),
+    captureResponseBodies: z.boolean().default(false),
+    maxBodyBytes: z.number().int().nonnegative().default(1024 * 1024),
+  })
+  .default({});
+
+const AnalysisSchema = z
+  .object({
+    level1: z
+      .object({
+        enabled: z.boolean().default(true),
+        minConfidence: z.enum(["low", "medium", "high"]).default("low"),
+        enabledRules: z.array(z.string()).default([]),
+        disabledRules: z.array(z.string()).default([]),
+      })
+      .default({}),
+    level2: z
+      .object({
+        enabled: z.boolean().default(false),
+        provider: z.enum(["openai-compatible", "openrouter-free", "deterministic"]).default("openai-compatible"),
+        model: z.string().trim().min(1).max(120).optional(),
+        endpoint: z.string().url().optional(),
+        apiKeyEnvVar: z.string().regex(/^[A-Z_][A-Z0-9_]*$/).optional(),
+        sendScreenshots: z.boolean().default(false),
+        sendDomSnapshots: z.boolean().default(false),
+        sendNetworkBodies: z.boolean().default(false),
+        maxEvidenceBytes: z.number().int().min(512).max(1_000_000).default(200000),
+        timeoutSeconds: z.number().int().min(1).max(120).default(60),
+      }).transform((level2) => ({ ...level2,
+        model: level2.model ?? (level2.provider === "openrouter-free" ? "openrouter/free" : "gpt-4o"),
+      })).superRefine((level2, ctx) => {
+        if (level2.provider !== "openrouter-free") return;
+        if (level2.model !== "openrouter/free" && !/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+:free$/.test(level2.model)) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["model"], message: "Choose openrouter/free or a model ID ending in :free" });
+        }
+        if (level2.endpoint && level2.endpoint !== "https://openrouter.ai/api/v1/chat/completions") {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["endpoint"], message: "OpenRouter free uses the official OpenRouter endpoint" });
+        }
+        if (level2.apiKeyEnvVar && level2.apiKeyEnvVar !== "OPENROUTER_API_KEY") {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["apiKeyEnvVar"], message: "OpenRouter free requires OPENROUTER_API_KEY" });
+        }
+      })
+      .default({}),
+  })
+  .default({});
+
 const EvidenceSchema = z
   .object({
     trace: z.enum(["off", "on-failure", "on"]).default("off"),
-    screenshots: z.boolean().default(true),
+    screenshots: ScreenshotSchema,
     screenshotMasks: z.array(z.string()).default([]),
+    visualBaselinePath: z.string().min(1).optional(),
     outputDir: z.string().min(1).default("reports"),
+    diagnostics: DiagnosticsSchema,
+    analysis: AnalysisSchema,
   })
   .default({});
 
@@ -102,6 +190,7 @@ export const ProfileConfigSchema = z
     limits: LimitsSchema,
     safety: SafetySchema,
     auth: AuthSchema,
+    successCriteria: z.array(SuccessCriterionSchema).default([]),
     evidence: EvidenceSchema,
     confirmation: z.enum(["off", "failures"]).default("failures"),
     baselinePath: z.string().min(1).optional(),
@@ -109,6 +198,17 @@ export const ProfileConfigSchema = z
     ignoredErrors: z.array(z.string()).default([]),
   })
   .superRefine((profile, ctx) => {
+    const seenActionKeys = new Set<string>();
+    for (const [index, criterion] of profile.successCriteria.entries()) {
+      if (seenActionKeys.has(criterion.actionKey)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["successCriteria", index, "actionKey"],
+          message: "Each action may have only one success criterion.",
+        });
+      }
+      seenActionKeys.add(criterion.actionKey);
+    }
     if (profile.target.startUrl === undefined && profile.target.entryPoint === undefined) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -128,7 +228,7 @@ export type CrawlerConfig = z.infer<typeof ConfigSchema>;
 function defaultAdapterForPlatform(platform: Platform): AdapterKind {
   switch (platform) {
     case "web":
-      return "playwright";
+      return "cdp";
     case "windows":
       return "windows-uia";
     case "macos":
@@ -193,6 +293,7 @@ export function profileToTargetDescriptor(profileName: string, profile: ProfileC
     ...(profile.target.buildId !== undefined ? { buildId: profile.target.buildId } : {}),
     ...(profile.target.cdpEndpoint !== undefined ? { cdpEndpoint: profile.target.cdpEndpoint } : {}),
     isRemote: isRemoteEntry(entryPoint),
+    successCriteria: profile.successCriteria,
     auth: {
       mode: profile.auth.mode,
       ...(profile.auth.storageStatePath !== undefined ? { storageStatePath: profile.auth.storageStatePath } : {}),
@@ -207,9 +308,53 @@ export function profileToTargetDescriptor(profileName: string, profile: ProfileC
     },
     evidence: {
       outputDir: profile.evidence.outputDir,
-      screenshots: profile.evidence.screenshots,
+      screenshots: profile.evidence.screenshots.enabled,
       screenshotMasks: profile.evidence.screenshotMasks,
+      ...(profile.evidence.visualBaselinePath !== undefined
+        ? { visualBaselinePath: profile.evidence.visualBaselinePath }
+        : {}),
       trace: profile.evidence.trace,
+      screenshotConfig: {
+        initial: profile.evidence.screenshots.initial,
+        beforeAction: profile.evidence.screenshots.beforeAction,
+        afterAction: profile.evidence.screenshots.afterAction,
+        onError: profile.evidence.screenshots.onError,
+        fullPage: profile.evidence.screenshots.fullPage,
+        elementRegion: profile.evidence.screenshots.elementRegion,
+        redactSensitiveRegions: profile.evidence.screenshots.redactSensitiveRegions,
+        quality: profile.evidence.screenshots.quality,
+        format: profile.evidence.screenshots.format,
+      },
+      diagnostics: {
+        console: profile.evidence.diagnostics.console,
+        exceptions: profile.evidence.diagnostics.exceptions,
+        network: profile.evidence.diagnostics.network,
+        navigation: profile.evidence.diagnostics.navigation,
+        websocketMetadata: profile.evidence.diagnostics.websocketMetadata,
+        captureRequestBodies: profile.evidence.diagnostics.captureRequestBodies,
+        captureResponseBodies: profile.evidence.diagnostics.captureResponseBodies,
+        maxBodyBytes: profile.evidence.diagnostics.maxBodyBytes,
+      },
+      analysis: {
+        level1: {
+          enabled: profile.evidence.analysis.level1.enabled,
+          minConfidence: profile.evidence.analysis.level1.minConfidence,
+          enabledRules: profile.evidence.analysis.level1.enabledRules,
+          disabledRules: profile.evidence.analysis.level1.disabledRules,
+        },
+        level2: {
+          enabled: profile.evidence.analysis.level2.enabled,
+          provider: profile.evidence.analysis.level2.provider,
+          model: profile.evidence.analysis.level2.model,
+          ...(profile.evidence.analysis.level2.endpoint ? { endpoint: profile.evidence.analysis.level2.endpoint } : {}),
+          ...(profile.evidence.analysis.level2.apiKeyEnvVar ? { apiKeyEnvVar: profile.evidence.analysis.level2.apiKeyEnvVar } : {}),
+          sendScreenshots: profile.evidence.analysis.level2.sendScreenshots,
+          sendDomSnapshots: profile.evidence.analysis.level2.sendDomSnapshots,
+          sendNetworkBodies: profile.evidence.analysis.level2.sendNetworkBodies,
+          maxEvidenceBytes: profile.evidence.analysis.level2.maxEvidenceBytes,
+          timeoutSeconds: profile.evidence.analysis.level2.timeoutSeconds,
+        },
+      },
     },
     ...(profile.target.platform === "windows"
       ? {
@@ -279,6 +424,8 @@ export function profileToTargetDescriptor(profileName: string, profile: ProfileC
         }
       : {}),
     safety: {
+      allowFormSubmission: profile.safety.allowFormSubmission,
+      allowExternalNavigation: profile.safety.allowExternalNavigation,
       confirmRemote: profile.safety.confirmRemote,
       testDataConfirmed: profile.safety.testDataConfirmed,
       verificationLevel: profile.safety.verificationLevel,

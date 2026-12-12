@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { MacosAxAdapter } from "../../src/adapters/macos/ax.js";
+import { TauriWebViewAdapter } from "../../src/adapters/tauri/tauri-adapter.js";
 import { runCrawl } from "../../src/brain/crawler.js";
 import { makeDefaultTarget } from "../helpers/mock-adapter.js";
 
@@ -181,25 +182,25 @@ describe("Phase 5 macOS AXUIElement Live Validation", () => {
     );
     if (!existsSync(helperBin) || !existsSync(tauriBin)) return;
 
-    const adapter = new MacosAxAdapter();
+    const adapter = new TauriWebViewAdapter();
     const avail = await adapter.checkAvailability(
       makeDefaultTarget({
         platform: "macos",
-        adapter: "macos-ax",
-        entryPoint: tauriBin,
+        adapter: "tauri-webview",
+        entryPoint: path.resolve(process.cwd(), "fixtures/tauri/.build/TauriMacosFixture.app"),
         macos: { helperCommand: helperBin },
       }),
     );
     if (!avail.available) return;
 
-    const { pid } = spawnAppBinary(tauriBin);
+    spawnAppBinary(tauriBin);
     await new Promise((r) => setTimeout(r, 500));
 
     const target = makeDefaultTarget({
       id: "tauri-macos-ax-shell",
       platform: "macos",
-      adapter: "macos-ax",
-      entryPoint: String(pid),
+      adapter: "tauri-webview",
+      entryPoint: path.resolve(process.cwd(), "fixtures/tauri/.build/TauriMacosFixture.app"),
       processIdentity: "com.dpcrawler.tauri.macosfixture",
       macos: {
         helperCommand: helperBin,
@@ -211,9 +212,14 @@ describe("Phase 5 macOS AXUIElement Live Validation", () => {
     const session = await adapter.openSession(target);
     try {
       const snap = await session.discover();
+      expect(session.adapterInfo.capabilities.discovery).toBe(true);
+      expect(session.adapterInfo.capabilities.screenshots).toBe(false);
       expect(snap.location).toContain("DP Crawler Tauri macOS WKWebView Fixture");
       // Never synthesize or claim inner WKWebView DOM controls if AX children don't expose them
       expect(snap.nodes.some((n) => n.name === "Inspect Shell")).toBe(false);
+      const coverage = await session.getSafetyCoverage();
+      expect(coverage.find((p) => p.name === "macos-axuielement-shell")?.active).toBe(true);
+      expect(coverage.find((p) => p.name === "wkwebview-external-cdp")?.active).toBe(false);
     } finally {
       await session.dispose();
     }

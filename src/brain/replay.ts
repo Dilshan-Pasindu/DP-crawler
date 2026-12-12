@@ -118,5 +118,9 @@ export async function safeRestoreState(
   if (!session.adapterInfo.capabilities.stateRestore) {
     return { ok: false, reason: "Adapter does not declare stateRestore capability" };
   }
-  return session.restoreState();
+  try {
+    return await session.restoreState();
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+  }
 }

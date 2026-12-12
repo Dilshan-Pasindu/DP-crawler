@@ -1,9 +1,10 @@
 /// <reference lib="dom" />
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { Browser, BrowserContext, BrowserContextOptions, Page } from "playwright";
+import type { Browser, BrowserContext, BrowserContextOptions, Page } from "./cdp/types.js";
 import { RunBlockedError, type TargetDescriptor } from "../../model/index.js";
 import { evaluateHttpRequestSafety } from "./network-guard.js";
+import type { JSHandle } from "./cdp/types.js";
 
 export interface SessionStoragePayload {
   readonly origin: string;
@@ -34,12 +35,20 @@ export function writeSecretAuthFile(filePath: string, content: string): void {
  * Validates and loads persisted sessionStorage entries for replay.
  */
 export function loadSessionStorageFile(filePath: string): SessionStoragePayload {
-  const parsed = JSON.parse(readFileSync(filePath, "utf8")) as Partial<SessionStoragePayload>;
+  let parsed: Partial<SessionStoragePayload>;
+  try {
+    parsed = JSON.parse(readFileSync(filePath, "utf8")) as Partial<SessionStoragePayload>;
+  } catch {
+    throw new RunBlockedError("AUTH_INVALID_STATE", "Unable to read valid sessionStorage JSON.");
+  }
   if (
+    !parsed ||
     typeof parsed.origin !== "string" ||
     parsed.origin.length === 0 ||
     typeof parsed.entries !== "object" ||
-    parsed.entries === null
+    parsed.entries === null ||
+    Array.isArray(parsed.entries) ||
+    Object.values(parsed.entries).some(value => typeof value !== "string")
   ) {
     throw new RunBlockedError("AUTH_INVALID_STATE", "Invalid sessionStorage state format.");
   }
@@ -50,7 +59,7 @@ export function loadSessionStorageFile(filePath: string): SessionStoragePayload 
 }
 
 /**
- * Builds Playwright BrowserContextOptions for the target's authentication mode
+ * Builds browser context options for the target's authentication mode
  * while blocking service workers for strict network guard enforcement.
  */
 export function buildContextOptions(target: TargetDescriptor): BrowserContextOptions {
@@ -101,13 +110,7 @@ export async function applySessionStorageReplay(
   }
   const payload = loadSessionStorageFile(target.auth.sessionStoragePath);
   await context.addInitScript(
-    ({ origin, entries }) => {
-      if (window.location.origin === origin) {
-        for (const [k, v] of Object.entries(entries)) {
-          window.sessionStorage.setItem(k, v);
-        }
-      }
-    },
+    `(function(payload) { if (window.location.origin === payload.origin) { for (const [k, v] of Object.entries(payload.entries)) { window.sessionStorage.setItem(k, v); } } })`,
     payload,
   );
 }
@@ -119,8 +122,10 @@ export async function assertSessionAuthenticated(
   page: Page,
   target: TargetDescriptor,
   initialStatus: number | null,
+  verifyInteractive = false,
 ): Promise<void> {
-  if (target.auth === undefined || target.auth.mode === "none") {
+  if (target.auth === undefined || target.auth.mode === "none" ||
+    (target.auth.mode === "interactive" && !verifyInteractive)) {
     return;
   }
 
@@ -166,11 +171,12 @@ export async function captureInteractiveWebAuth(params: {
     await page.goto(params.target.entryPoint, { waitUntil: "domcontentloaded" });
     await params.waitForReady(page);
 
-    const storageState = await context.storageState({ indexedDB: true });
-    writeSecretAuthFile(params.storageStateOut, `${JSON.stringify(storageState, null, 2)}\n`);
+    if (page.isClosed()) throw new Error("Keep the authentication window open until capture completes.");
+    await assertSessionAuthenticated(page, params.target, null, true);
+    const storageState = await context.storageState({});
 
-    const sessionEntries = await page.evaluate(() => {
-      const result: Record<string, string> = {};
+    const sessionEntries = await page.evaluate(`() => {
+      const result = {};
       for (let i = 0; i < window.sessionStorage.length; i += 1) {
         const key = window.sessionStorage.key(i);
         if (key !== null) {
@@ -179,9 +185,10 @@ export async function captureInteractiveWebAuth(params: {
         }
       }
       return result;
-    });
+    }`);
 
     const origin = new URL(page.url()).origin;
+    writeSecretAuthFile(params.storageStateOut, `${JSON.stringify(storageState, null, 2)}\n`);
     writeSecretAuthFile(
       params.sessionStorageOut,
       `${JSON.stringify({ origin, entries: sessionEntries }, null, 2)}\n`,

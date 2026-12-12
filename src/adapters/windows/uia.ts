@@ -80,11 +80,12 @@ export class WindowsUiaAdapter implements PlatformAdapter {
       keyboard: false,
       pointer: false,
       scrolling: true,
-      screenshots: true,
+      screenshots: false,
       accessibilityEvents: true,
       networkObservation: false,
       processMonitoring: true,
       stateRestore: true,
+      fillForm: false,
     },
   };
 
@@ -200,7 +201,8 @@ export class WindowsUiaAdapter implements PlatformAdapter {
           keyboard: helperCaps.keyboard,
           pointer: helperCaps.pointer,
           scrolling: helperCaps.scrolling,
-          screenshots: helperCaps.screenshots,
+          // The native helper has no verified pixel-masking contract; do not expose raw desktop captures.
+          screenshots: false,
           accessibilityEvents: helperCaps.accessibilityEvents,
           stateRestore: helperCaps.stateRestore,
         },

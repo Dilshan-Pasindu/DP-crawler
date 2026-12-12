@@ -12,13 +12,31 @@ export type FindingStatus =
 
 export type FindingSeverity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
 
+export type FailureClass = "application" | "automation" | "environment" | "inconclusive";
+export type FindingCertainty = "observed" | "likely" | "hypothesis";
+
+export interface FindingDiagnosis {
+  readonly failureClass: FailureClass;
+  readonly certainty: FindingCertainty;
+  readonly observedFacts: readonly string[];
+  readonly explanations: readonly { readonly statement: string; readonly basis: string; readonly certainty: "likely" | "hypothesis" }[];
+}
+
 export type FindingCategory =
   | "application-error"
   | "process-crash"
   | "flaky-control"
   | "obscured-control"
   | "dead-control"
-  | "restore-failure";
+  | "restore-failure"
+  | "console-error"
+  | "http-error"
+  | "navigation-failure"
+  | "network-failure"
+  | "repeated-failure"
+  | "capability-failure"
+  | "javascript-exception"
+  | "visual-regression";
 
 /**
  * Canonical, timestamp-free fields used to compute a deterministic findingId.
@@ -52,6 +70,8 @@ export interface Finding {
   readonly attributionConfidence: "HIGH" | "MEDIUM" | "LOW";
   readonly confirmed: boolean;
   readonly evidenceRef?: string;
+  readonly evidenceRefs?: readonly string[];
+  readonly diagnosis?: FindingDiagnosis;
   readonly limitations: readonly string[];
   readonly signature: FindingSignature;
 }

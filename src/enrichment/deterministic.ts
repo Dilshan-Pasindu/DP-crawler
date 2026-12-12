@@ -23,6 +23,16 @@ function remediationForCategory(category: FindingCategory, confirmed: boolean): 
       return "Stabilize async timing, focus retention, or dynamic DOM/AX re-rendering between initial attempt and confirmation pass.";
     case "restore-failure":
       return "Review post-interaction cleanup/reset hooks or external session state transitions so subsequent crawl steps remain isolated.";
+    case "console-error":
+    case "http-error":
+    case "navigation-failure":
+    case "network-failure":
+    case "repeated-failure":
+    case "capability-failure":
+    case "javascript-exception":
+      return "Review error details and correlate with interaction context for root cause analysis.";
+    default:
+      return "No specific remediation guidance available for this finding category.";
   }
 }
 

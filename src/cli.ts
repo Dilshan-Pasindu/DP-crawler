@@ -5,13 +5,20 @@ import { pino } from "pino";
 import { createDefaultRegistry, type AdapterRegistry } from "./adapters/registry.js";
 import { TOOL_VERSION } from "./brain/crawler.js";
 import { runAcceptCommand } from "./commands/accept.js";
+import { runAnalyzeCommand } from "./commands/analyze.js";
 import { runAuthCommand } from "./commands/auth.js";
+import { runCapabilitiesCommand } from "./commands/capabilities.js";
+import { runCompareCommand } from "./commands/compare.js";
 import { runDoctorCommand } from "./commands/doctor.js";
 import { runEnrichCommand } from "./commands/enrich.js";
 import { runInspectCommand } from "./commands/inspect.js";
 import { evaluateFailOnPolicy, runCrawlCommand, type FailOnPolicy } from "./commands/run.js";
+import { runReportCommand } from "./commands/report.js";
 import { runScenarioCommand } from "./commands/scenario.js";
+import { runValidateCommand } from "./commands/validate.js";
+import { analyzeGitImpact } from "./dashboard/server/git-impact.js";
 import type { EnrichmentProviderKind } from "./enrichment/types.js";
+import type { FeatureScopeConfig } from "./model/index.js";
 
 const logger = pino({
   name: "dpcrawl",
@@ -71,37 +78,89 @@ export function createCli(registry: AdapterRegistry = createDefaultRegistry()): 
     .requiredOption("--config <file>", "Path to configuration file")
     .requiredOption("--profile <name>", "Profile name")
     .option("--out <dir>", "Override output directory for reports and evidence")
+    .option("--feature-label <label>", "Label for a functionwise / feature-scoped crawl")
+    .option("--include-path <paths...>", "Route path prefixes or substrings to include")
+    .option("--exclude-path <paths...>", "Route path prefixes or substrings to exclude")
+    .option("--git-diff", "Automatically derive feature scope from Git changes")
+    .option("--git-repo <dir>", "Repository path for --git-diff (defaults to cwd)")
+    .option("--base-ref <ref>", "Base Git ref for --git-diff (e.g. HEAD~1 or main)")
+    .option("--head-ref <ref>", "Head Git ref for --git-diff (defaults to HEAD)")
+    .option("--headed", "Launch a visible browser window during crawl execution")
     .addOption(
       new Option("--fail-on <policy>", "Fail with exit code 1 when matching findings occur")
         .choices(["none", "new", "any", "high", "critical"])
         .default("none"),
     )
-    .action(async (opts: { config: string; profile: string; out?: string; failOn: FailOnPolicy }) => {
-      const { report, outputDir } = await runCrawlCommand({
-        configPath: opts.config,
-        profileName: opts.profile,
-        registry,
-        ...(opts.out !== undefined ? { outputDirOverride: opts.out } : {}),
-      });
-      const gate = evaluateFailOnPolicy(report, opts.failOn);
-      process.stdout.write(
-        `${JSON.stringify(
-          {
-            status: report.completionStatus,
-            findings: report.findings.length,
-            outputDir,
-            ...(gate.failed ? { failOnTriggered: gate.reason } : {}),
-          },
-          null,
-          2,
-        )}\n`,
-      );
-      if (report.completionStatus === "RUN_BLOCKED") {
-        process.exitCode = 2;
-      } else if (gate.failed) {
-        process.exitCode = 1;
-      }
-    });
+    .action(
+      async (opts: {
+        config: string;
+        profile: string;
+        out?: string;
+        featureLabel?: string;
+        includePath?: string[];
+        excludePath?: string[];
+        gitDiff?: boolean;
+        gitRepo?: string;
+        baseRef?: string;
+        headRef?: string;
+        headed?: boolean;
+        failOn: FailOnPolicy;
+      }) => {
+        const splitPaths = (items?: string[]) =>
+          (items ?? [])
+            .flatMap((item) => item.split(","))
+            .map((s) => s.trim())
+            .filter(Boolean);
+        const includePaths = splitPaths(opts.includePath);
+        const excludePaths = splitPaths(opts.excludePath);
+        const hasManualScope =
+          opts.featureLabel !== undefined || includePaths.length > 0 || excludePaths.length > 0;
+        const featureScope: FeatureScopeConfig | undefined = hasManualScope
+          ? {
+              ...(opts.featureLabel !== undefined ? { featureLabel: opts.featureLabel } : {}),
+              ...(includePaths.length > 0 ? { includePaths } : {}),
+              ...(excludePaths.length > 0 ? { excludePaths } : {}),
+            }
+          : undefined;
+
+        const { report, outputDir, resolvedFeatureScope } = await runCrawlCommand({
+          configPath: opts.config,
+          profileName: opts.profile,
+          registry,
+          ...(opts.out !== undefined ? { outputDirOverride: opts.out } : {}),
+          ...(opts.headed ? { headed: true } : {}),
+          ...(featureScope !== undefined ? { featureScope } : {}),
+          ...(opts.gitDiff || opts.baseRef !== undefined
+            ? {
+                gitDiff: {
+                  ...(opts.gitRepo !== undefined ? { repoPath: opts.gitRepo } : {}),
+                  ...(opts.baseRef !== undefined ? { baseRef: opts.baseRef } : {}),
+                  ...(opts.headRef !== undefined ? { headRef: opts.headRef } : {}),
+                },
+              }
+            : {}),
+        });
+        const gate = evaluateFailOnPolicy(report, opts.failOn);
+        process.stdout.write(
+          `${JSON.stringify(
+            {
+              status: report.completionStatus,
+              findings: report.findings.length,
+              outputDir,
+              ...(resolvedFeatureScope !== undefined ? { featureScope: resolvedFeatureScope } : {}),
+              ...(gate.failed ? { failOnTriggered: gate.reason } : {}),
+            },
+            null,
+            2,
+          )}\n`,
+        );
+        if (report.completionStatus === "RUN_BLOCKED") {
+          process.exitCode = 2;
+        } else if (gate.failed) {
+          process.exitCode = 1;
+        }
+      },
+    );
 
   program
     .command("auth")
@@ -152,12 +211,12 @@ export function createCli(registry: AdapterRegistry = createDefaultRegistry()): 
     .argument("<report.json>", "Path to authoritative report.json")
     .addOption(
       new Option("--provider <kind>", "Enrichment provider")
-        .choices(["deterministic", "openai-compatible"])
+        .choices(["deterministic", "openai-compatible", "openrouter-free"])
         .default("deterministic"),
     )
     .option("--out <file>", "Output report.enriched.json path")
     .option("--md <file>", "Output bugs.enriched.md path")
-    .option("--endpoint <url>", "OpenAI-compatible chat completions endpoint")
+    .option("--endpoint <url>", "Custom OpenAI-compatible endpoint; unavailable with openrouter-free")
     .option("--model <name>", "Model name for external enrichment")
     .option("--api-key-env <name>", "Environment variable holding external AI API key")
     .action(
@@ -195,6 +254,81 @@ export function createCli(registry: AdapterRegistry = createDefaultRegistry()): 
             2,
           )}\n`,
         );
+      },
+    );
+
+  program
+    .command("validate")
+    .description("Validate configuration file without running a crawl")
+    .requiredOption("--config <file>", "Path to configuration file")
+    .action(async (opts: { config: string }) => {
+      const res = await runValidateCommand(opts.config);
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+      if (!res.ok) process.exitCode = 1;
+    });
+
+  program
+    .command("capabilities")
+    .description("Inspect supported adapter capabilities and availability")
+    .option("--adapter <kind>", "Specific adapter to check")
+    .action(async (opts: { adapter?: string }) => {
+      const res = await runCapabilitiesCommand(registry, opts.adapter as any);
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+      if (res.adapters.some((a) => !a.available)) process.exitCode = 1;
+    });
+
+  program
+    .command("report")
+    .description("Regenerate HTML/JSON reports from saved evidence")
+    .requiredOption("--run <dir>", "Path to run evidence directory")
+    .option("--out <dir>", "Output directory for regenerated reports")
+    .option("--format <formats...>", "Output formats", ["html", "json", "markdown"])
+    .action(async (opts: { run: string; out?: string; format: string[] }) => {
+      const res = await runReportCommand(opts.run, opts.out, opts.format as any);
+      process.stdout.write(`${JSON.stringify({ ok: res.ok, outputDir: res.outputDir, errors: res.errors }, null, 2)}\n`);
+      if (!res.ok) process.exitCode = 1;
+    });
+
+  program
+    .command("analyze")
+    .description("Re-run Level 1/2 analysis on saved evidence")
+    .requiredOption("--run <dir>", "Path to run evidence directory")
+    .requiredOption("--out <dir>", "Output directory for analysis results")
+    .option("--level <levels...>", "Analysis levels to run", ["level1"])
+    .action(async (opts: { run: string; out: string; level: string[] }) => {
+      const res = await runAnalyzeCommand(opts.run, opts.out, opts.level as any);
+      process.stdout.write(`${JSON.stringify({ ok: res.ok, outputDir: res.outputDir, errors: res.errors }, null, 2)}\n`);
+      if (!res.ok) process.exitCode = 1;
+    });
+
+  program
+    .command("compare")
+    .description("Compare two runs (baseline vs current) for regressions")
+    .requiredOption("--baseline <dir>", "Path to baseline run evidence directory")
+    .requiredOption("--current <dir>", "Path to current run evidence directory")
+    .requiredOption("--out <dir>", "Output directory for comparison results")
+    .action(async (opts: { baseline: string; current: string; out: string }) => {
+      const res = await runCompareCommand(opts.baseline, opts.current, opts.out);
+      process.stdout.write(`${JSON.stringify({ ok: res.ok, outputDir: res.outputDir, summary: res.summary, errors: res.errors }, null, 2)}\n`);
+      if (!res.ok) process.exitCode = 1;
+    });
+
+  program
+    .command("git-impact")
+    .description("Analyze Git changes and suggest feature-scoped crawl paths")
+    .option("--repo <dir>", "Repository path (defaults to cwd)")
+    .option("--base-ref <ref>", "Base Git ref (e.g. HEAD~1 or main)")
+    .option("--head-ref <ref>", "Head Git ref (defaults to HEAD)")
+    .option("--no-uncommitted", "Ignore uncommitted working-tree changes")
+    .action(
+      async (opts: { repo?: string; baseRef?: string; headRef?: string; uncommitted: boolean }) => {
+        const res = await analyzeGitImpact({
+          ...(opts.repo !== undefined ? { repoPath: opts.repo } : {}),
+          ...(opts.baseRef !== undefined ? { baseRef: opts.baseRef } : {}),
+          ...(opts.headRef !== undefined ? { headRef: opts.headRef } : {}),
+          includeUncommitted: opts.uncommitted,
+        });
+        process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
       },
     );
 

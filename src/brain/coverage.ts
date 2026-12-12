@@ -10,6 +10,10 @@ export class CoverageTracker {
   private scrollLimitReached = false;
   private rediscoveryCount = 0;
 
+  wasDiscovered(elementKey: string): boolean {
+    return this.discoveredKeys.has(elementKey);
+  }
+
   recordDiscovered(elementKeys: readonly string[], depth: number, isRediscovery: boolean): void {
     for (const key of elementKeys) {
       this.discoveredKeys.add(key);
@@ -28,6 +32,12 @@ export class CoverageTracker {
 
   recordOutcome(record: ElementOutcomeRecord): void {
     this.discoveredKeys.add(record.elementKey);
+    const previous = this.outcomesByKey.get(record.elementKey);
+    const wasTested = previous !== undefined &&
+      ["PASS", "FAIL", "FLAKY", "DEAD"].includes(previous.outcome);
+    if (wasTested && (record.outcome === "NOT_TESTED" || record.outcome === "BLOCKED")) {
+      return;
+    }
     this.outcomesByKey.set(record.elementKey, record);
   }
 

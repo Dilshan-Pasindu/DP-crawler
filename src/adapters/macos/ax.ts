@@ -167,6 +167,12 @@ export class MacosAxAdapter implements PlatformAdapter {
       if (!boundary.valid) {
         throw new RunBlockedError("PROCESS_BOUNDARY_MISMATCH", boundary.reason ?? "Process mismatch");
       }
+      if (target.macos?.bundleId && attachRes.bundleId !== target.macos.bundleId) {
+        throw new RunBlockedError(
+          "PROCESS_BOUNDARY_MISMATCH",
+          `Attached bundle identifier does not match the configured target (${target.macos.bundleId}).`,
+        );
+      }
 
       const sessionId = `mac_${Date.now().toString(36)}`;
       const helperCaps = manager.initializeResult.capabilities;
@@ -186,7 +192,8 @@ export class MacosAxAdapter implements PlatformAdapter {
           keyboard: helperCaps.keyboard,
           pointer: helperCaps.pointer,
           scrolling: helperCaps.scrolling,
-          screenshots: helperCaps.screenshots,
+          // The native helper has no verified pixel-masking contract; do not expose raw desktop captures.
+          screenshots: false,
           accessibilityEvents: helperCaps.accessibilityEvents,
           stateRestore: helperCaps.stateRestore,
         },

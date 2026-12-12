@@ -1,8 +1,55 @@
+# Dependencies & package manager
 node_modules/
+dashboard/node_modules/
+.pnpm-store/
+
+# TypeScript & Node build outputs
 dist/
+dashboard/dist/
+*.tsbuildinfo
+
+# Dashboard local runtime data
+/.dpcrawl-dashboard/
+
+# Test & coverage outputs
 coverage/
-auth/
-evidence/
-reports/
+test-results/
+playwright-report/
+dashboard/e2e/*.spec.ts-snapshots/
+
+# Crawler runtime outputs & sensitive auth state
+/auth/
+/evidence/
+/reports/
+
+# Native, Java, macOS, Tauri & Windows build artifacts
+.build/
+bin/
+obj/
+target/
+*.class
+
+# Ad-hoc debug scripts
+/test-*.cjs
+/scripts/debug/
+
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+
+# Logs
 *.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Editor & OS files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
 .DS_Store
+Thumbs.db
