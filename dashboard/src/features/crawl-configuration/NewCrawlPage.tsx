@@ -36,6 +36,17 @@ const PLATFORM_CARDS: Array<{ platform: PlatformKind; adapter: AdapterKind; labe
 
 const DRAFT_KEY = "dp-crawler-new-crawl-draft";
 
+function changedScreenFiles(files: GitImpactAnalysisResult["changedFiles"]): Array<{ name: string; path: string }> {
+  return files.flatMap((file) => {
+    const match = file.path.match(/(?:^|\/)screens\/(?:[^/]+\/)*([^/]+)Screen\.[tj]sx?$/);
+    if (!match) return [];
+    return [{
+      name: match[1]!.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/_/g, " "),
+      path: file.path,
+    }];
+  });
+}
+
 export function NewCrawlPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -51,7 +62,10 @@ export function NewCrawlPage() {
   const [urlEvalResult, setUrlEvalResult] = useState<{ allowed: boolean; reason: string } | null>(null);
   const [gitRepoPath, setGitRepoPath] = useState("");
   const [gitBaseRef, setGitBaseRef] = useState("");
+  const [gitHeadRef, setGitHeadRef] = useState("");
+  const [gitPullRequestNumber, setGitPullRequestNumber] = useState("");
   const [gitImpactResult, setGitImpactResult] = useState<GitImpactAnalysisResult | null>(null);
+  const [gitImpactError, setGitImpactError] = useState<string | null>(null);
   const [preflightResult, setPreflightResult] = useState<{
     ok: boolean;
     checks: Array<{ id: string; label: string; status: "pass" | "warn" | "fail"; message: string }>;
@@ -65,17 +79,27 @@ export function NewCrawlPage() {
       dashboardApi.analyzeGitImpact({
         repoPath: gitRepoPath.trim() || undefined,
         baseRef: gitBaseRef.trim() || undefined,
+        headRef: gitHeadRef.trim() || undefined,
+        pullRequestNumber: gitPullRequestNumber.trim() ? Number(gitPullRequestNumber) : undefined,
       }),
     onSuccess: (res) => {
       setGitImpactResult(res);
+      setGitImpactError(null);
       if (res.changedFiles.length === 0) {
         toast.info("No Git changes found for the selected scope.");
+      } else if (res.suggestedFeatureScope.includePaths.length === 0) {
+        toast.info(changedScreenFiles(res.changedFiles).length > 0
+          ? "Changed screens found, but no browser paths were inferred. Review the screen files."
+          : "Changed code found, but no browser paths were inferred. Review the affected code areas.");
       } else {
-        toast.success(`Analyzed ${res.changedFiles.length} changed file(s) on ${res.branch}`);
+        toast.success(`Analyzed ${res.changedFiles.length} changed file(s) from ${res.pullRequestNumber ? `PR #${res.pullRequestNumber}` : res.headRef ?? res.branch}`);
       }
     },
     onError: (err: any) => {
-      toast.error(err?.message ?? "Failed to analyze Git impact");
+      const message = err?.message ?? "Failed to analyze Git impact";
+      setGitImpactResult(null);
+      setGitImpactError(message);
+      toast.error(message);
     },
   });
 
@@ -277,6 +301,7 @@ export function NewCrawlPage() {
   };
 
   const showSection = (idx: number) => singlePageMode || step === idx;
+  const detectedScreens = gitImpactResult ? changedScreenFiles(gitImpactResult.changedFiles) : [];
 
   return (
     <div className="space-y-5">
@@ -557,18 +582,46 @@ export function NewCrawlPage() {
                   </div>
                   <div className="mt-2 grid gap-2 sm:grid-cols-2">
                     <input
-                      placeholder="Repo path (optional, defaults to workspace)"
+                      aria-label="Local repository path or public GitHub URL"
+                      placeholder="Local path or https://github.com/owner/repo"
                       value={gitRepoPath}
-                      onChange={(e) => setGitRepoPath(e.target.value)}
+                      onChange={(e) => { setGitRepoPath(e.target.value); setGitImpactResult(null); setGitImpactError(null); }}
                       className="w-full rounded-control border border-border bg-surface px-2.5 py-1.5 font-mono text-[11px] text-text-primary"
                     />
                     <input
-                      placeholder="Base ref (optional, e.g. HEAD~1 or main)"
+                      aria-label="Git comparison base ref"
+                      placeholder="Base ref (optional; branch, tag, or SHA)"
+                      disabled={Boolean(gitPullRequestNumber)}
                       value={gitBaseRef}
-                      onChange={(e) => setGitBaseRef(e.target.value)}
+                      onChange={(e) => { setGitBaseRef(e.target.value); setGitImpactResult(null); setGitImpactError(null); }}
                       className="w-full rounded-control border border-border bg-surface px-2.5 py-1.5 font-mono text-[11px] text-text-primary"
                     />
                   </div>
+                  <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                    <input
+                      aria-label="Git comparison head ref or commit SHA"
+                      placeholder="Head ref or commit SHA (optional)"
+                      disabled={Boolean(gitPullRequestNumber)}
+                      value={gitHeadRef}
+                      onChange={(e) => { setGitHeadRef(e.target.value); setGitImpactResult(null); setGitImpactError(null); }}
+                      className="w-full rounded-control border border-border bg-surface px-2.5 py-1.5 font-mono text-[11px] text-text-primary disabled:opacity-50"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      aria-label="GitHub pull request number"
+                      placeholder="PR number (optional)"
+                      disabled={Boolean(gitBaseRef || gitHeadRef)}
+                      value={gitPullRequestNumber}
+                      onChange={(e) => { setGitPullRequestNumber(e.target.value); setGitImpactResult(null); setGitImpactError(null); }}
+                      className="w-full rounded-control border border-border bg-surface px-2.5 py-1.5 font-mono text-[11px] text-text-primary disabled:opacity-50"
+                    />
+                  </div>
+                  <p className="mt-2 text-[11px] text-text-muted">
+                    Enter a commit SHA in Head to inspect that commit, or a PR number to inspect the whole pull request. PR numbers require a public GitHub URL. With neither selected, GitHub uses its latest commit and a local path uses working-tree changes on the API machine. Check suggested routes against a separately running crawl target.
+                  </p>
+                  {gitImpactError ? <p role="alert" className="mt-2 text-[11px] text-status-danger-fg">{gitImpactError}</p> : null}
                   {gitImpactResult ? (
                     <div className="mt-2 space-y-2 rounded-control border border-border bg-surface p-2.5 text-[11px]">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -578,27 +631,49 @@ export function NewCrawlPage() {
                         </div>
                         <button
                           type="button"
+                          disabled={gitImpactResult.suggestedFeatureScope.includePaths.length === 0}
                           onClick={() => {
                             form.setValue("scope.featureScope.featureLabel", gitImpactResult.suggestedFeatureScope.featureLabel);
                             form.setValue("scope.featureScope.includePaths", [...gitImpactResult.suggestedFeatureScope.includePaths]);
                             toast.success("Applied suggested feature scope");
                           }}
-                          className="rounded-control bg-accent px-2.5 py-1 font-medium text-[var(--on-accent)] hover:opacity-90"
+                          className="rounded-control bg-accent px-2.5 py-1 font-medium text-[var(--on-accent)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           Apply Suggested Scope
                         </button>
                       </div>
+                      <p className="break-all font-mono text-[10px] text-text-muted">
+                        Source: {gitImpactResult.repoRoot}
+                        {gitImpactResult.pullRequestNumber ? ` · PR #${gitImpactResult.pullRequestNumber}` : ""}
+                        {gitImpactResult.baseRef ? ` · Base: ${gitImpactResult.baseRef}` : ""}
+                        {gitImpactResult.headRef ? ` · Head: ${gitImpactResult.headRef}` : ""}
+                      </p>
                       {gitImpactResult.impactedAreas.length > 0 ? (
-                        <div className="flex flex-wrap gap-1.5">
-                          {gitImpactResult.impactedAreas.map((area) => (
-                            <span
-                              key={area.area}
-                              className="rounded bg-sunken px-2 py-0.5 font-mono text-[10px] text-text-secondary"
-                            >
-                              {area.area} ({area.files.length})
-                              {area.suggestedPaths.length > 0 ? ` → ${area.suggestedPaths.join(", ")}` : ""}
-                            </span>
-                          ))}
+                        <div>
+                          <p className="mb-1 text-text-secondary">Affected code areas</p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {gitImpactResult.impactedAreas.map((area) => (
+                              <span
+                                key={area.area}
+                                className="rounded bg-sunken px-2 py-0.5 font-mono text-[10px] text-text-secondary"
+                              >
+                                {area.area} ({area.files.length})
+                                {area.suggestedPaths.length > 0 ? ` → ${area.suggestedPaths.join(", ")}` : ""}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
+                      {detectedScreens.length > 0 ? (
+                        <div>
+                          <p className="mb-1 text-text-secondary">Changed screen files (not verified URL routes)</p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {detectedScreens.map((screen) => (
+                              <span key={screen.path} title={screen.path} className="rounded bg-sunken px-2 py-0.5 text-[10px] text-text-secondary">
+                                {screen.name}
+                              </span>
+                            ))}
+                          </div>
                         </div>
                       ) : null}
                       {gitImpactResult.notes.map((note, idx) => (

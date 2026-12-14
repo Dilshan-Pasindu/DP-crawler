@@ -15,7 +15,9 @@ dashboard/dist/
 coverage/
 test-results/
 playwright-report/
-dashboard/e2e/*.spec.ts-snapshots/
+# Historical populated-session review captures may contain local crawl data.
+dashboard/e2e/polish.spec.ts-snapshots/live-monitor-dark-*.png
+dashboard/e2e/polish.spec.ts-snapshots/live-monitor-light-*.png
 
 # Crawler runtime outputs & sensitive auth state
 /auth/

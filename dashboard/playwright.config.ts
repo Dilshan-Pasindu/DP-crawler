@@ -1,7 +1,10 @@
 import { defineConfig, devices } from "@playwright/test";
+import os from "node:os";
+import path from "node:path";
 
 const reviewPort = process.env.DPCRAWL_E2E_PORT ?? "4173";
 const reviewUrl = process.env.DPCRAWL_REVIEW_URL ?? `http://127.0.0.1:${reviewPort}`;
+const reviewDataDir = process.env.DPCRAWL_E2E_DATA_DIR ?? path.join(os.tmpdir(), `dp-crawler-e2e-${process.pid}`);
 
 export default defineConfig({
   testDir: "./e2e",
@@ -46,9 +49,9 @@ export default defineConfig({
   webServer: {
     command: "node dist/dashboard-server.js",
     cwd: "..",
-    env: { DPCRAWL_API_PORT: reviewPort },
+    env: { DPCRAWL_API_PORT: reviewPort, DPCRAWL_DASHBOARD_DATA_DIR: reviewDataDir },
     url: reviewUrl,
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: false,
     timeout: 120000,
   },
 });

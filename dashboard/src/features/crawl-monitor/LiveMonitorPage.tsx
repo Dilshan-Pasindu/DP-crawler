@@ -72,6 +72,12 @@ export function LiveMonitorPage() {
     refetchInterval: 4000,
   });
 
+  const reportsQ = useQuery({
+    queryKey: ["reports"],
+    queryFn: dashboardApi.listReports,
+    refetchInterval: 10000,
+  });
+
   const networkQ = useQuery({
     queryKey: ["crawl-network", sessionId],
     queryFn: () => dashboardApi.listSessionNetwork(sessionId),
@@ -206,9 +212,16 @@ export function LiveMonitorPage() {
     }
   }, [filteredLogs.length, autoScroll]);
 
-  if (sessionQ.isLoading) return <SkeletonCard lines={5} />;
+  if (sessionQ.isLoading) return <div className="space-y-4">
+    <PageHeader title="Live Monitor" description="Loading crawl session and live evidence." />
+    <SkeletonCard lines={5} />
+  </div>;
   if (sessionQ.isError || !sessionQ.data) {
-    return <ErrorState message={sessionQ.error?.message ?? "Session not found"} />;
+    return <div className="space-y-4">
+      <PageHeader title="Live Monitor" description="Crawl session status and captured evidence." />
+      <ErrorState title="Crawl session unavailable" message={sessionQ.error?.message ?? "Session not found"} onRetry={() => void sessionQ.refetch()} />
+      <Link to="/crawls" className="inline-flex text-sm font-medium text-accent hover:underline">Back to Crawl History</Link>
+    </div>;
   }
 
   const session = sessionQ.data;
@@ -223,6 +236,7 @@ export function LiveMonitorPage() {
   const screenshots = (evidenceQ.data?.items ?? []).filter((e) => e.type === "screenshot");
   const latestShotId = session.latestScreenshotId ?? screenshots[screenshots.length - 1]?.evidenceId;
   const findings = findingsQ.data?.items ?? [];
+  const reports = (reportsQ.data?.items ?? []).filter((report) => report.sessionId === sessionId);
   const networkReqs = networkQ.data?.items ?? [];
   const sessionInputRequests = inputRequests.filter((r) => r.sessionId === sessionId);
   const pendingInputRequests = sessionInputRequests.filter((r) => r.status === "pending");
@@ -277,7 +291,7 @@ export function LiveMonitorPage() {
             </button>
           ) : (
             <Link
-              to="/reports"
+              to={`/reports?sessionId=${encodeURIComponent(sessionId)}`}
               className="inline-flex items-center gap-1.5 rounded-control bg-accent px-3 py-1.5 font-semibold text-[var(--on-accent)] hover:bg-accent-hover"
             >
               <FileText className="h-3.5 w-3.5" />
@@ -377,6 +391,7 @@ export function LiveMonitorPage() {
               ["filmstrip", `Filmstrip (${screenshots.length})`],
               ["screenshots", `Screenshots (${screenshots.length})`],
               ["findings", `Findings (${findings.length})`],
+              ["reports", `Reports (${reports.length})`],
               ["network", `Network (${networkReqs.length})`],
               ["input-requests", `Input Requests (${pendingInputRequests.length})`],
               ["map", "Map"],
@@ -443,12 +458,14 @@ export function LiveMonitorPage() {
               <div className="flex items-center gap-2">
                 <input
                   data-page-search
+                  aria-label="Filter crawl logs"
                   value={logSearch}
                   onChange={(e) => setLogSearch(e.target.value)}
                   placeholder="Filter logs..."
                   className="rounded-control border border-border bg-surface px-2.5 py-1 text-text-primary"
                 />
                 <select
+                  aria-label="Filter logs by level"
                   value={logLevel}
                   onChange={(e) => setLogLevel(e.target.value)}
                   className="rounded-control border border-border bg-surface px-2 py-1 text-text-primary"
@@ -568,6 +585,9 @@ export function LiveMonitorPage() {
           </Tabs.Content>
 
           <Tabs.Content value="findings">
+            <div className="mb-3 flex justify-end">
+              <Link to={`/findings?sessionId=${encodeURIComponent(sessionId)}`} className="text-xs font-medium text-accent hover:underline">Open all findings for this crawl →</Link>
+            </div>
             {findings.length === 0 ? (
               <EmptyState title="No findings detected" description="Findings discovered by Level 1 rules appear here." />
             ) : (
@@ -587,6 +607,27 @@ export function LiveMonitorPage() {
                 ))}
               </div>
             )}
+          </Tabs.Content>
+
+          <Tabs.Content value="reports" className="space-y-3">
+            <div className="flex justify-end">
+              <Link to={`/reports?sessionId=${encodeURIComponent(sessionId)}`} className="text-xs font-medium text-accent hover:underline">View or generate reports for this crawl →</Link>
+            </div>
+            {reportsQ.isError ? (
+              <ErrorState message={reportsQ.error.message} onRetry={() => reportsQ.refetch()} />
+            ) : reportsQ.isLoading ? (
+              <SkeletonCard lines={3} />
+            ) : reports.length === 0 ? (
+              <EmptyState title="No reports for this crawl" description="Generate a report after the crawl finishes." />
+            ) : reports.map((report) => (
+              <div key={report.id} className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-border-subtle bg-surface p-3 text-xs">
+                <div>
+                  <div className="font-medium text-text-primary">{report.title}</div>
+                  <div className="mt-1 font-mono text-text-muted">{report.format.toUpperCase()} · {report.reportType} · {report.status}</div>
+                </div>
+                {report.status === "ready" ? <a href={`/api/reports/${encodeURIComponent(report.id)}/download`} className="rounded-control border border-border px-2.5 py-1.5 text-text-secondary hover:bg-surface-raised">Download</a> : null}
+              </div>
+            ))}
           </Tabs.Content>
 
           <Tabs.Content value="network">

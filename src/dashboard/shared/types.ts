@@ -561,6 +561,7 @@ export interface GitImpactAnalysisResult {
   readonly branch: string;
   readonly baseRef?: string;
   readonly headRef?: string;
+  readonly pullRequestNumber?: number;
   readonly changedFiles: readonly GitChangedFile[];
   readonly impactedAreas: readonly GitImpactedArea[];
   readonly suggestedFeatureScope: {

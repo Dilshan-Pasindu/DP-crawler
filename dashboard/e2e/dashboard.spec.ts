@@ -91,6 +91,8 @@ test.describe("DP Crawler Dashboard E2E & Accessibility", () => {
     await page.getByRole("tab", { name: /^Logs/ }).click();
     await expect(page.getByText(/Crawl completed \(.*findings/).first()).toBeVisible();
     await page.screenshot({ path: "test-results/live-monitor.png", fullPage: true });
+    const monitorAxe = await new AxeBuilder({ page }).analyze();
+    expect(monitorAxe.violations.filter((v) => v.impact === "critical" || v.impact === "serious")).toEqual([]);
 
     const sessionId = new URL(page.url()).pathname.split("/").at(-1)!;
     const response = requestInput({ requestId: "input_e2e", sessionId, elementKey: "fixture", gateType: "custom", prompt: "Enter fixture value", fields: [{ name: "value", label: "Fixture value", type: "text", required: true, sensitive: false }], timeoutMs: 30000, allowSkip: true, createdAt: new Date().toISOString(), status: "pending" });
