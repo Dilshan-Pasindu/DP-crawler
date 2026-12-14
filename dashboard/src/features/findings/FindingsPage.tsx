@@ -1,6 +1,6 @@
 import { PageHeader } from "@/components/common/PageHeader";
 import { useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search, ShieldAlert, LayoutDashboard, Table } from "lucide-react";
 import { toast } from "sonner";
@@ -20,12 +20,40 @@ export function FindingsPage() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [viewMode, setViewMode] = useState<"table" | "kanban">("table");
+  const projectId = searchParams.get("projectId") ?? "";
   const sessionId = searchParams.get("sessionId");
   const selectedId = searchParams.get("detailId") ?? "";
+  const crawlsQ = useQuery({ queryKey: ["crawls"], queryFn: () => dashboardApi.listCrawls() });
+  const sessions = crawlsQ.data?.items ?? [];
+  const projects = [...new Map(sessions.map((session) => [session.projectId, session.projectName])).entries()];
+  const scopedSessions = projectId ? sessions.filter((session) => session.projectId === projectId) : sessions;
+  const selectedSession = sessions.find((session) => session.id === sessionId);
+
+  const updateScope = (nextProjectId: string, nextSessionId: string) => {
+    setSearchParams((previous) => {
+      const next = new URLSearchParams(previous);
+      if (nextProjectId) next.set("projectId", nextProjectId);
+      else next.delete("projectId");
+      if (nextSessionId) next.set("sessionId", nextSessionId);
+      else next.delete("sessionId");
+      next.delete("detailId");
+      next.delete("detailKind");
+      return next;
+    });
+  };
+
+  const selectFinding = (id: string) => {
+    setSearchParams((previous) => {
+      const next = new URLSearchParams(previous);
+      next.set("detailKind", "finding");
+      next.set("detailId", id);
+      return next;
+    });
+  };
 
   const findingsQ = useQuery({
-    queryKey: ["findings", sessionId],
-    queryFn: () => dashboardApi.listFindings(sessionId ? { sessionId } : undefined),
+    queryKey: ["findings", projectId, sessionId],
+    queryFn: () => dashboardApi.listFindings(sessionId ? { sessionId } : projectId ? { projectId } : undefined),
   });
 
   const triageMut = useMutation({
@@ -67,6 +95,24 @@ export function FindingsPage() {
   return (
     <div className="space-y-5">
       <PageHeader title={<> Findings </>} description={<> Triage evidence-backed diagnostic findings with explicit Observed vs. Inferred attribution. </>} />
+
+      <div className="flex flex-wrap items-center gap-2 rounded-card border border-border-subtle bg-surface p-3 text-xs">
+        <label htmlFor="findings-project" className="font-medium text-text-secondary">Project</label>
+        <select id="findings-project" value={projectId} onChange={(event) => updateScope(event.target.value, "")}
+          className="min-w-36 rounded-control border border-border bg-sunken px-2.5 py-1.5 text-text-primary">
+          <option value="">All projects</option>
+          {projects.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select>
+        <label htmlFor="findings-crawl" className="font-medium text-text-secondary">Crawl</label>
+        <select id="findings-crawl" value={sessionId ?? ""}
+          onChange={(event) => updateScope(event.target.value ? sessions.find((session) => session.id === event.target.value)?.projectId ?? projectId : projectId, event.target.value)}
+          className="min-w-48 max-w-full rounded-control border border-border bg-sunken px-2.5 py-1.5 text-text-primary">
+          <option value="">All crawls</option>
+          {scopedSessions.map((session) => <option key={session.id} value={session.id}>{session.projectName} · {new Date(session.createdAt).toLocaleString()} · {session.id.slice(0, 12)}</option>)}
+        </select>
+        {selectedSession ? <Link to={`/crawls/${encodeURIComponent(selectedSession.id)}`} className="text-accent hover:underline">View crawl →</Link> : null}
+        {crawlsQ.isError ? <span className="text-status-warning-fg">Crawl filters unavailable.</span> : null}
+      </div>
 
       {/* Clickable Severity Summary Bar */}
       <div className="flex flex-wrap items-center gap-2">
@@ -172,10 +218,14 @@ export function FindingsPage() {
           {viewMode === "table" ? (
             <DataTable
               data={filtered}
-              onRowClick={(r) => setSearchParams({ detailKind: "finding", detailId: r.id })}
+              onRowClick={(r) => selectFinding(r.id)}
               columns={[
                 { accessorKey: "severity", header: "Severity", cell: ({ row }) => <SeverityBadge severity={row.original.severity} /> },
                 { accessorKey: "title", header: "Finding", cell: ({ row }) => <span className="font-medium text-text-primary">{row.original.title}</span> },
+                { id: "crawl", header: "Crawl", cell: ({ row }) => {
+                  const session = sessions.find((item) => item.id === row.original.sessionId);
+                  return <span className="text-text-secondary">{session ? `${session.projectName} · ${session.id.slice(0, 12)}` : row.original.sessionId.slice(0, 12)}</span>;
+                } },
                 { accessorKey: "platform", header: "Platform", cell: ({ row }) => <PlatformChip platform={row.original.platform} /> },
                 { accessorKey: "triageStatus", header: "Status", cell: ({ row }) => <span className="capitalize">{row.original.triageStatus.replace("_", " ")}</span> },
                 { accessorKey: "detectedAt", header: "Detected", cell: ({ row }) => <RelativeTime iso={row.original.detectedAt} /> },
@@ -184,7 +234,7 @@ export function FindingsPage() {
           ) : (
             <FindingsKanban
               findings={filtered}
-              onFindingSelect={(f) => setSearchParams({ detailKind: "finding", detailId: f.id })}
+              onFindingSelect={(f) => selectFinding(f.id)}
               onTriageChange={(id, status) => triageMut.mutate({ id, triageStatus: status })}
               selectedFinding={selectedFinding}
             />

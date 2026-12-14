@@ -248,6 +248,7 @@ export const dashboardApi = {
     repoPath?: string;
     baseRef?: string;
     headRef?: string;
+    pullRequestNumber?: number;
     includeUncommitted?: boolean;
   }) => requestJson<GitImpactAnalysisResult>("/api/git/impact", { method: "POST", body: JSON.stringify(payload) }),
 };

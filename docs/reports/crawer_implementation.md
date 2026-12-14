@@ -47,10 +47,10 @@ It is **not a general proof of business correctness**. An automatic `PASS` norma
 | Local web crawling | Connected CLI/dashboard execution path using custom Chromium CDP automation |
 | Dashboard monitoring | Connected API, WebSockets, event replay, input requests, evidence, and browser frames |
 | Windows/macOS/Java adapters | Concrete adapters and helpers; availability depends on OS, runtime, permissions, and interactive desktop |
-| Electron | Renderer CDP adapter; does not provide complete native-window or IPC coverage |
-| Tauri Windows | WebView2 CDP attachment path, subject to runtime/debugging prerequisites |
-| Tauri macOS | Detection exists; the Tauri adapter explicitly blocks external CDP sessions |
-| Worker fleet | Registration, authentication, capability matching, and job records exist; complete remote crawling is not connected |
+| Electron | Renderer CDP or identity-gated native AX/UIA fallback; neither covers all main-process or IPC behavior |
+| Tauri Windows | WebView2 CDP or identity-gated UIA fallback; Rust-side operations remain outside interception |
+| Tauri macOS | Identity-gated AXUIElement fallback for accessible native shell controls; inner WKWebView DOM is unavailable |
+| Worker fleet | Authenticated registration, capability matching, job dispatch, local crawl execution, and verified artifact upload |
 | AI analysis | Optional post-processing; not the authority for selecting or authorizing crawl actions |
 | Database | Local JSON/JSONL and artifact files; no PostgreSQL implementation |
 
@@ -343,7 +343,7 @@ Changing the API host to expose it remotely does not add a user-authentication l
 | `tauri-webview` on Windows | WebView2 CDP, or identity-gated UIA when no endpoint is supplied | Renderer discovery with CDP, or accessible native controls with UIA | Native fallback requires a matching local `.exe` and process identity; Rust IPC remains outside interception |
 | `tauri-webview` on macOS | Verified WKWebView app plus native AXUIElement fallback | Accessible native shell controls and supported AX actions | No inner WKWebView DOM, CDP network, Rust invoke guard, screenshots, or general state restoration; requires Accessibility trust |
 | `windows-uia` | C# FlaUI UIA3/UIA2 helper | Windows control discovery and supported UIA actions | Windows interactive desktop and compatible control patterns required |
-| `macos-ax` | Swift AXUIElement helper | macOS accessibility discovery/actions and screenshot support | Accessibility/Screen Recording permissions and interactive session required |
+| `macos-ax` | Swift AXUIElement helper | macOS accessibility discovery/actions; screenshots disabled until native masking is verified | Accessibility permission and an interactive session required |
 | `java-access-bridge` | Windows JAB or macOS accessibility bridge | Supported Java UI discovery/actions | Runtime/toolkit prerequisites; no blanket coverage of custom-drawn controls |
 
 ### 6.1 Web CDP implementation
@@ -621,7 +621,15 @@ Scenarios retain safety and retry constraints. They provide an explicit workflow
 
 ### 10.3 Feature scope and Git impact
 
-[git-impact.ts](src/dashboard/server/git-impact.ts) reads Git changes, including uncommitted changes, and applies route/file-layout heuristics for common structures such as Next.js app/pages routes and feature directories. The result can seed crawl include paths.
+[git-impact.ts](src/dashboard/server/git-impact.ts) reads a local Git checkout on the **API machine**, including uncommitted changes. It also accepts a public `https://github.com/OWNER/REPO` URL and reads committed change metadata from GitHub. With no base ref, the GitHub path analyzes the latest commit on the default branch; with base and optional head refs, it compares those refs. Remote analysis never sees uncommitted changes or clones/runs the repository. GitHub API reachability and rate limits apply; private repositories are not supported by this URL path. Oversized comparisons fail instead of silently returning a partial scope.
+
+In **New Crawl → Scope → Suggest from Git Changes**, enter the local path or public GitHub repository URL. To inspect a specific commit, enter its SHA as **Head ref or commit SHA** and leave Base blank. To inspect all changed files in a pull request, enter its numeric **PR number** and leave Base and Head blank. A base/head pair compares refs. Click **Analyze Git Impact**, then check the displayed source, PR number or commit refs, changed files, and inferred paths. **Apply Suggested Scope** copies nonempty include paths into the crawl configuration. If no paths are inferred, inspect the affected areas and enter include paths only if the running target exposes matching routes; an empty list means unrestricted crawling. The crawler still needs a separately configured, running target application at its Entry Point. A repository URL alone cannot start or inspect that application.
+
+PR analysis reads the pull request's base/head commit metadata and paginated changed-file list from GitHub. It rejects pull requests with at least 300 changed files rather than silently suggesting an incomplete scope. GitHub API access is unauthenticated; private repositories and rate-limited requests require a local checkout or a later authentication integration.
+
+For monorepos and Expo/React Native projects, Git impact groups changed files by function directory and screen area and lists changed `*Screen` files separately. These names are inferred from file paths, not verified user-facing functions or browser routes. For example, Pet-Care PR #8 yields authentication, pets, appointments, bookings, and admin areas but no URL include paths. The scope action stays disabled rather than converting screen names into fake routes. To run a function-scoped crawl of an Expo app, a separate screen-aware mapping or operator-defined workflow is still required; the current crawler's `includePaths` filter matches navigation paths, not React Navigation screen identities.
+
+A repository can match the running crawl target and still yield no suggested paths. DP-crawler PR #2 changes crawler adapters, fixtures, tests, and infrastructure without matching the supported browser page-route conventions. The result groups those code areas and reports that no URL scope can be derived; it does not show Expo-specific advice unless changed screen files are present. Selecting a smaller UI-route change set or entering known target paths is necessary for a route-limited crawl.
 
 These route mappings are **inferred**. They are not an AST dependency graph, a proven mapping from every changed function to a page, or a guarantee that all affected behavior was tested. Dynamic routes and shared utility changes require interpretation.
 
@@ -642,7 +650,7 @@ The main services are:
 | Evidence/report services | Locate artifacts, supply metadata/content, generate reports |
 | Capability registry | Describe host availability, supported/unverified capabilities, reasons |
 | Worker manager | Register/authenticate workers, schedule compatible jobs, track lifecycle |
-| Git impact service | Derive suggested feature scope from local repositories |
+| Git impact service | Derive suggested feature scope from a local Git checkout or committed changes in a public GitHub repository |
 
 Responses use a success/data/error/timestamp envelope. Errors include codes/messages and correlation information where applicable. Zod validates incoming schemas. When a built frontend exists, the server can serve its assets and non-API SPA routes.
 
@@ -832,20 +840,24 @@ Native integration coverage depends on platform, installed runtimes, desktop sta
 
 [.github/workflows/](.github/workflows/) contains web, macOS, Windows, and opt-in interactive Windows workflows. They provision appropriate Node/browser/.NET/Java/Swift dependencies, build fixtures/helpers, and run the relevant test groups. Interactive Windows validation uses a suitable self-hosted desktop environment; ordinary headless runners cannot prove unlocked desktop automation.
 
-### 15.3 Verification performed for the review and Phase 1
+### 15.3 Phase 9 verification on the macOS development host
 
-Phase 1 was verified on the macOS development host with the existing installed dependencies:
+The following commands used Node.js 24, pnpm 10.10.0, and the repository-required `rtk` wrapper. Playwright started an API with an isolated temporary data directory; it did not use saved operator projects or crawls.
 
-| Check | Result |
+| Check | Actual result |
 | --- | --- |
-| `npm run typecheck` | Passed; root strict TypeScript check |
-| `npm run build` | Passed; ESM bundles and declarations |
-| `npm test` | **37 test files, 137 tests passed**; includes real Chromium auth capture/replay, controlled login, denied-request, native-adapter, and safety regressions |
-| `npm --prefix dashboard test` | **6 test files, 14 tests passed** |
-| `npm --prefix dashboard run build` | Passed; frontend TypeScript and production Vite build |
-| `npm --prefix dashboard run e2e -- --project=chromium phase1-policy.spec.ts dashboard.spec.ts --workers=1 --retries=0` | **7 passed**; real dashboard crawl, authentication/HTTP policy UI in dark/light at 1440/1280/1024, screenshots, and axe serious/critical checks |
+| `rtk pnpm typecheck`, `rtk pnpm build`, `rtk proxy pnpm exec vitest run --minWorkers=1 --maxWorkers=1` | Passed: root strict TypeScript, ESM/declaration build, **48 test files and 201 tests** |
+| `rtk pnpm dashboard:build` | Passed: frontend TypeScript and Vite production build |
+| `rtk pnpm dashboard:test` | Passed: **7 test files and 15 tests** |
+| `rtk proxy env DPCRAWL_E2E_PORT=4207 pnpm dashboard:e2e -- --project=chromium --workers=2 --retries=0` | Passed: **176 Chromium tests** covering real crawl, GitHub URL, commit and PR selection, input response, visual snapshots, responsive routes, keyboard behavior, and axe scans |
+| `rtk proxy env DPCRAWL_E2E_PORT=4211 pnpm dashboard:e2e -- --project=chromium --workers=1 --retries=0 git-impact.spec.ts` | Passed: **5 Git impact browser tests**, including React Native PR screen display and disabled URL scope |
+| `rtk proxy git diff --check` | Passed: no whitespace errors |
 
-Commands used the required `rtk proxy` wrapper. `pnpm` was unavailable in the active shell, so npm invoked the installed package scripts without changing dependencies or lockfiles. These results verify the exercised macOS/Chromium paths; Windows native automation and a real external application login were not exercised in this run.
+The route review captures 13 primary route/states, including the unavailable Live Monitor and Input Center, in both themes at 1440, 1280, and 1024 pixels. It checks headings, horizontal overflow, WCAG 2.2 AA axe rules, and 78 screenshots. The separate responsive suite checks 62 screenshots at desktop, tablet, mobile, and theme/control states. The real-crawl E2E test checks a populated Live Monitor, screenshot and log evidence, an input request, and serious/critical axe violations. Git impact E2E checks URL analysis, empty suggestions, PR screen display, and inline API errors. Chromium/macOS baselines are in `dashboard/e2e/polish.spec.ts-snapshots/` and `dashboard/e2e/visual.spec.ts-snapshots/`; the host-dependent macOS native availability badge alone is masked. A parallel root test run hit interactive macOS/Java fixture contention; the three native checks and the complete 201-test suite passed with one worker, without changing assertions.
+
+The review found and fixed an unavailable Live Monitor route with no page heading or recovery path, plus an unnamed log-level select in the populated monitor. Its error-state visual test now waits for the actual API result instead of recording a loading skeleton. Manual screenshot inspection sampled Overview dark, New Crawl light at 1024 pixels, and the Live Monitor error state; the automated screenshot and axe assertions cover the remaining route/width combinations. No horizontal overflow or serious/critical axe violations remained in the exercised states.
+
+Firefox and WebKit executables were not installed on this host, so this run does not establish those browser results. Windows UIA and Windows Tauri interaction require a Windows interactive desktop. macOS AX/Tauri integration tests can pass by verifying a safe block when Accessibility permission is absent; their pass count alone does not prove successful native interaction. No third-party account login or live OpenRouter call was used in this release check.
 
 ## 16. Known limitations and implementation gaps
 
@@ -861,7 +873,7 @@ The following are specific observations from the reviewed source. Some are expli
 | Outcome semantics | DOM reaction can produce `PASS` while `expectedBehaviourVerified` is false | Interaction success must not be presented as business success |
 | Interactive auth capture | Fixed in Phase 1; capture and origin-scoped replay tested with real Chromium | Actual account validity still depends on the target and configured authenticated selector |
 | CDP compatibility methods | Cookie/local/session-storage round-trip is verified; some other context APIs remain incomplete | Playwright-shaped methods do not guarantee equivalent functionality |
-| Trace artifacts | Earlier implementation work added a real bounded CDP JSON stream export, exercised by the auth regression test | Complete evidence-pipeline wiring remains Phase 2; this is not a Playwright trace ZIP |
+| Trace artifacts | Phase 2 connected bounded CDP JSON metadata, normalized events, actions, correlations, and artifact references to saved evidence | This is not a Playwright trace ZIP; full protocol payloads are deliberately unavailable |
 | Worker execution | Assigned workers now call the crawler locally, stream selected progress/input events, upload report and evidence artifacts, and require manifest/hash verification before completion | Each artifact is limited to 64 MiB; remote worker connections require HTTPS; saved auth paths and token environment variables must exist on the worker host |
 | macOS Tauri | Verified native AXUIElement fallback can inspect accessible shell controls | No WKWebView renderer automation or Rust invoke interception; Accessibility trust and a matching process are required |
 | Pause/resume | API returns 501 | Only cooperative cancellation is implemented |
@@ -874,14 +886,14 @@ The following are specific observations from the reviewed source. Some are expli
 | State restoration | Web return-to-entry is not data rollback; many adapters do not restore | Actions can leave persistent effects or make later exploration incomplete |
 | L1 finding identity | Canonical IDs are stable for the same rule/title/target, excluding volatile action IDs, query strings, and occurrence counts | A changed diagnostic title or endpoint path can legitimately create a new identity |
 | Reconstructed reports | Fallback fields are synthesized from incomplete artifacts | Reconstruction cannot establish original coverage/safety/completion guarantees |
-| L2 configuration | Dashboard does not automatically run enrichment; key/config wiring is incomplete | Enabling a setting is not proof that external analysis ran |
+| L2 configuration | The dashboard passes Level 2 provider settings into crawl execution and records skipped, completed, or failed advisory status | A selected provider needs a key on the executing host; a checkbox alone does not prove enrichment completed |
 | Settings profiles/webhooks | UI collections are in memory; backend delivery/persistence is absent | These are not durable profiles or working webhook integrations |
 | Settings adapter names | Some profile UI labels use legacy adapter names | Saved/edited UI profiles need normalization before core use |
 | Persistence | Whole-file JSON, partial serialization, no cross-collection transactions | Concurrency, multi-process access, corruption, and scale have limits |
 | Dashboard security | No human-user auth/RBAC/tenancy | Current local operator boundary must not be mistaken for hosted-service security |
 | Vision/toolchain support | OCR/diff/probe utilities exist without universal execution wiring | The crawler is not a general image-driven agent |
 
-Phase 1 repaired core safety, authentication, platform mapping, and controlled login. Phase 2 added bounded evidence capture and verification. Phase 3 added bounded state-aware exploration with safe restoration checks. Phase 4 added explicit post-action expected-result checks. Phase 5 added interruption reconciliation and durable dispatch checkpoints. Phase 6 connected the Node worker to real crawl execution and verified artifact transfer. Remaining limits are listed above.
+The nine-phase delivery plan is summarized in section 16.2. The rows above describe current limits, including restrictions that intentionally remain after implementation.
 
 ### Privacy and redaction follow-up against the agreed nine-phase plan
 
@@ -916,6 +928,20 @@ A crawl profile can specify `successCriteria` for an action key copied from an e
 ```
 
 The rule belongs at the profile root in CLI JSON, or in the New Crawl review step in the dashboard. Every supplied check must match the state discovered after that action; URL path checks also require the target's HTTP origin. `VERIFIED` means those explicit observations matched; `NOT_VERIFIED` means they did not or discovery failed; `NOT_CONFIGURED` means no rule was supplied. These statuses are separate from `PASS`, which still means the UI reacted. Rules whose action was never completed appear as report limitations. A matching URL and visible element do not prove unseen backend effects or account permissions. Form fields filled without a submit control are `NOT_TESTED`, not a verified submission.
+
+### 16.2 Nine-phase completion matrix
+
+| Phase | Delivered behavior | Verification and remaining boundary |
+| --- | --- | --- |
+| 1. Configuration and login | Safety and platform mapping, controlled authentication capture, scoped session replay, and explicit login blocking | Regression tests exercise real Chromium login and default-deny requests; account-specific login still depends on the target |
+| 2. Evidence and trace | Bounded CDP metadata, normalized events, action correlations, artifact persistence, and report references | Saved-run tests cover referenced artifacts; no complete protocol-payload or Playwright ZIP trace export |
+| 3. Privacy | Secret redaction, sensitive-element screenshot masks, suppressed unsafe live frames, and constrained enrichment payloads | Seeded-secret tests pass; native screenshots remain unavailable until masking is verified on each host |
+| 4. Exploration | State-aware scheduling, consequential-action deduplication, rediscovery bounds, and explicit restoration failures | Multi-state fixtures pass; restoration cannot undo application data mutations |
+| 5. Result verification | Expected URL/element/control-state checks, authenticated-state distinction, and supported baseline comparison | Explicit assertions are separate from interaction reaction; unsupported or unconfigured checks remain visible |
+| 6. Diagnosis and reporting | Shared finding identity, classification, certainty, and evidence references across report formats and dashboard | Determinism and report tests pass; incomplete reconstructed reports remain lossy |
+| 7. Level 2 analysis | Bounded redacted packages, provider configuration, timeout/response validation, and preserved Level 1 output on provider failure | Mock-provider tests cover success and failures; live external-provider availability and rate limits are outside repository control |
+| 8. Embedded-app native fallback | Identity-gated Electron/Tauri renderer or native selection, actual adapter capabilities, and macOS Tauri AX fallback | Contract and available macOS checks pass; Windows interactive desktop and native permissions require their matching hosts |
+| 9. Integration and release verification | Root/frontend checks, isolated Chromium browser flows, visual snapshots, and axe route scans | Results are recorded in section 15.3; native host and non-Chromium browser coverage are listed there explicitly |
 
 ## 17. Build and run instructions
 

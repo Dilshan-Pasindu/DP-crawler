@@ -31,6 +31,7 @@ vi.mock("@/services/api/client", () => ({
     }),
     listSessionEvidence: vi.fn().mockResolvedValue({ items: [] }),
     listFindings: vi.fn().mockResolvedValue({ items: [] }),
+    listReports: vi.fn().mockResolvedValue({ items: [] }),
     listSessionNetwork: vi.fn().mockResolvedValue({ items: [] }),
     getCrawlGraph: vi.fn().mockResolvedValue({ nodes: [], edges: [] }),
     listInputRequests: vi.fn().mockResolvedValue({ items: [] }),

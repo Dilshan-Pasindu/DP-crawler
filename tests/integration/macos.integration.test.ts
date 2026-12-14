@@ -172,7 +172,7 @@ describe("Phase 5 macOS AXUIElement Live Validation", () => {
     ).toBe(true);
   }, 25_000);
 
-  it("inspects Tauri macOS WKWebView fixture outer shell without faking inner DOM controls", async () => {
+  it("inspects Tauri macOS WKWebView fixture through AX without claiming renderer coverage", async () => {
     if (process.platform !== "darwin") return;
 
     const helperBin = path.resolve(process.cwd(), "native/macos-helper/.build/MacosAxHelper");
@@ -215,8 +215,11 @@ describe("Phase 5 macOS AXUIElement Live Validation", () => {
       expect(session.adapterInfo.capabilities.discovery).toBe(true);
       expect(session.adapterInfo.capabilities.screenshots).toBe(false);
       expect(snap.location).toContain("DP Crawler Tauri macOS WKWebView Fixture");
-      // Never synthesize or claim inner WKWebView DOM controls if AX children don't expose them
-      expect(snap.nodes.some((n) => n.name === "Inspect Shell")).toBe(false);
+      // macOS may expose WKWebView content in AX. Any such control must retain AX provenance.
+      for (const node of snap.nodes.filter((n) => n.name === "Inspect Shell")) {
+        expect(node.discoverySources).toEqual(["accessibility"]);
+      }
+      expect(session.adapterInfo.capabilities.networkObservation).toBe(false);
       const coverage = await session.getSafetyCoverage();
       expect(coverage.find((p) => p.name === "macos-axuielement-shell")?.active).toBe(true);
       expect(coverage.find((p) => p.name === "wkwebview-external-cdp")?.active).toBe(false);

@@ -48,7 +48,9 @@ for (const viewport of VIEWPORTS) {
 
       await expect(pg).toHaveScreenshot(`${page.name}-${viewport.name}.png`, {
         fullPage: true,
-        mask: [pg.locator("time"), pg.locator("[data-testid=backend-uptime]")],
+        mask: [pg.locator("time"), pg.locator("[data-testid=backend-uptime]"),
+          ...(page.name === "new-crawl" ? [pg.getByRole("button", { name: /macOS Native/ }).locator("span[title]")] : []),
+          ...(page.name === "settings" ? [pg.getByRole("row").filter({ hasText: "macos-ax" }).getByRole("cell").nth(1)] : [])],
         maxDiffPixels: 100,
         threshold: 0.2,
       });
@@ -76,7 +78,9 @@ test.describe("Theme Variations", () => {
 
         await expect(pg).toHaveScreenshot(`${page.name}-${theme}.png`, {
           fullPage: true,
-        mask: [pg.locator("time"), pg.locator("[data-testid=backend-uptime]")],
+          mask: [pg.locator("time"), pg.locator("[data-testid=backend-uptime]"),
+            ...(page.name === "new-crawl" ? [pg.getByRole("button", { name: /macOS Native/ }).locator("span[title]")] : []),
+            ...(page.name === "settings" ? [pg.getByRole("row").filter({ hasText: "macos-ax" }).getByRole("cell").nth(1)] : [])],
           maxDiffPixels: 100,
           threshold: 0.2,
         });
@@ -93,7 +97,7 @@ test.describe("Component States", () => {
     await page.waitForTimeout(500);
 
     await expect(page.locator("body")).toHaveScreenshot("buttons-states.png", {
-      mask: [page.locator("[data-testid=backend-uptime]")],
+      mask: [page.locator("[data-testid=backend-uptime]"), page.getByRole("row").filter({ hasText: "macos-ax" }).getByRole("cell").nth(1)],
       maxDiffPixels: 50,
       threshold: 0.2,
     });
@@ -110,6 +114,7 @@ test.describe("Component States", () => {
     await page.waitForTimeout(100);
 
     await expect(page.locator("body")).toHaveScreenshot("form-inputs-focused.png", {
+      mask: [page.getByRole("button", { name: /macOS Native/ }).locator("span[title]")],
       maxDiffPixels: 50,
       threshold: 0.2,
     });

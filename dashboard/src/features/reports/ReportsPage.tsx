@@ -1,5 +1,6 @@
 import { PageHeader } from "@/components/common/PageHeader";
 import { useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Download, Eye, FileText, Plus, X } from "lucide-react";
@@ -12,23 +13,43 @@ import type { ReportRecord } from "@shared/types";
 
 export function ReportsPage() {
   const qc = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [genOpen, setGenOpen] = useState(false);
   const [previewReport, setPreviewReport] = useState<ReportRecord | null>(null);
   const [sessionId, setSessionId] = useState("");
   const [format, setFormat] = useState<"html" | "json" | "markdown">("html");
   const [reportType, setReportType] = useState<"summary" | "technical" | "level1">("technical");
+  const projectId = searchParams.get("projectId") ?? "";
+  const selectedSessionId = searchParams.get("sessionId") ?? "";
 
   const reportsQ = useQuery({ queryKey: ["reports"], queryFn: dashboardApi.listReports });
   const crawlsQ = useQuery({ queryKey: ["crawls"], queryFn: () => dashboardApi.listCrawls() });
 
-  const completedSessions = (crawlsQ.data?.items ?? []).filter((s) =>
+  const sessions = crawlsQ.data?.items ?? [];
+  const projects = [...new Map(sessions.map((session) => [session.projectId, session.projectName])).entries()];
+  const scopedSessions = projectId ? sessions.filter((session) => session.projectId === projectId) : sessions;
+  const selectedSession = sessions.find((session) => session.id === selectedSessionId);
+  const completedSessions = sessions.filter((s) =>
     ["completed", "cancelled", "failed"].includes(s.state)
   );
+  const availableSessions = completedSessions.filter((session) =>
+    selectedSessionId ? session.id === selectedSessionId : !projectId || session.projectId === projectId
+  );
+  const updateScope = (nextProjectId: string, nextSessionId: string) => {
+    setSearchParams((previous) => {
+      const next = new URLSearchParams(previous);
+      if (nextProjectId) next.set("projectId", nextProjectId);
+      else next.delete("projectId");
+      if (nextSessionId) next.set("sessionId", nextSessionId);
+      else next.delete("sessionId");
+      return next;
+    });
+  };
 
   const genMut = useMutation({
     mutationFn: () =>
       dashboardApi.createReport({
-        sessionId: sessionId || completedSessions[0]?.id || "",
+        sessionId: sessionId || availableSessions[0]?.id || "",
         format,
         reportType,
       }),
@@ -43,7 +64,9 @@ export function ReportsPage() {
   if (reportsQ.isLoading) return <SkeletonCard lines={4} />;
   if (reportsQ.isError) return <ErrorState message={reportsQ.error.message} onRetry={() => reportsQ.refetch()} />;
 
-  const reports = reportsQ.data?.items ?? [];
+  const reports = (reportsQ.data?.items ?? []).filter((report) =>
+    selectedSessionId ? report.sessionId === selectedSessionId : !projectId || report.projectId === projectId
+  );
 
   return (
     <div className="space-y-5">
@@ -51,8 +74,8 @@ export function ReportsPage() {
         <PageHeader title={<> Reports </>} description={<> Generate, preview in a sandboxed iframe, and download HTML, JSON, and Markdown reports. </>} />
         <button
           type="button"
-          onClick={() => setGenOpen(true)}
-          disabled={completedSessions.length === 0}
+          onClick={() => { setSessionId(selectedSessionId); setGenOpen(true); }}
+          disabled={availableSessions.length === 0}
           className="inline-flex items-center gap-1.5 rounded-control bg-accent px-3 py-1.5 text-xs font-semibold text-[var(--on-accent)] hover:bg-accent-hover disabled:opacity-40"
         >
           <Plus className="h-3.5 w-3.5" />
@@ -60,17 +83,40 @@ export function ReportsPage() {
         </button>
       </div>
 
+      <div className="flex flex-wrap items-center gap-2 rounded-card border border-border-subtle bg-surface p-3 text-xs">
+        <label htmlFor="reports-project" className="font-medium text-text-secondary">Project</label>
+        <select id="reports-project" value={projectId} onChange={(event) => updateScope(event.target.value, "")}
+          className="min-w-36 rounded-control border border-border bg-sunken px-2.5 py-1.5 text-text-primary">
+          <option value="">All projects</option>
+          {projects.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select>
+        <label htmlFor="reports-crawl" className="font-medium text-text-secondary">Crawl</label>
+        <select id="reports-crawl" value={selectedSessionId}
+          onChange={(event) => updateScope(event.target.value ? sessions.find((session) => session.id === event.target.value)?.projectId ?? projectId : projectId, event.target.value)}
+          className="min-w-48 max-w-full rounded-control border border-border bg-sunken px-2.5 py-1.5 text-text-primary">
+          <option value="">All crawls</option>
+          {scopedSessions.map((session) => <option key={session.id} value={session.id}>{session.projectName} · {new Date(session.createdAt).toLocaleString()} · {session.id.slice(0, 12)}</option>)}
+        </select>
+        {selectedSession ? <Link to={`/crawls/${encodeURIComponent(selectedSession.id)}`} className="text-accent hover:underline">View crawl →</Link> : null}
+        {crawlsQ.isError ? <span className="text-status-warning-fg">Crawl filters unavailable.</span> : null}
+      </div>
+
       {reports.length === 0 ? (
         <EmptyState
           icon={<FileText className="h-5 w-5" />}
           title="No generated reports yet"
-          description="Generate a report from a completed crawl session."
+          description={selectedSessionId || projectId ? "No reports match this crawl scope. Generate one from a completed crawl or change the filters." : "Generate a report from a completed crawl session."}
         />
       ) : (
         <DataTable
           data={reports}
           columns={[
             { accessorKey: "title", header: "Title", cell: ({ row }) => <span className="font-medium text-text-primary">{row.original.title}</span> },
+            { id: "crawl", header: "Crawl", cell: ({ row }) => {
+              const session = sessions.find((item) => item.id === row.original.sessionId);
+              return <Link to={`/crawls/${encodeURIComponent(row.original.sessionId)}`} className="text-accent hover:underline"
+                onClick={(event) => event.stopPropagation()}>{session ? `${session.projectName} · ${session.id.slice(0, 12)}` : row.original.sessionId.slice(0, 12)}</Link>;
+            } },
             { accessorKey: "format", header: "Format", cell: ({ row }) => <span className="uppercase font-mono">{row.original.format}</span> },
             { accessorKey: "status", header: "Status", cell: ({ row }) => <span className="capitalize">{row.original.status}</span> },
             { accessorKey: "sizeBytes", header: "Size", cell: ({ row }) => formatBytes(row.original.sizeBytes) },
@@ -119,13 +165,14 @@ export function ReportsPage() {
             </div>
             <div className="mt-4 space-y-3 text-xs">
               <div>
-                <label className="block font-medium text-text-secondary">Session</label>
+                <label htmlFor="report-session" className="block font-medium text-text-secondary">Session</label>
                 <select
-                  value={sessionId || completedSessions[0]?.id || ""}
+                  id="report-session"
+                  value={sessionId || availableSessions[0]?.id || ""}
                   onChange={(e) => setSessionId(e.target.value)}
                   className="mt-1 w-full rounded-control border border-border bg-sunken px-3 py-1.5 text-text-primary"
                 >
-                  {completedSessions.map((s) => (
+                  {availableSessions.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.projectName} ({s.id})
                     </option>
@@ -133,8 +180,9 @@ export function ReportsPage() {
                 </select>
               </div>
               <div>
-                <label className="block font-medium text-text-secondary">Format</label>
+                <label htmlFor="report-format" className="block font-medium text-text-secondary">Format</label>
                 <select
+                  id="report-format"
                   value={format}
                   onChange={(e) => setFormat(e.target.value as any)}
                   className="mt-1 w-full rounded-control border border-border bg-sunken px-3 py-1.5 text-text-primary"
@@ -148,8 +196,9 @@ export function ReportsPage() {
                 </select>
               </div>
               <div>
-                <label className="block font-medium text-text-secondary">Report Type</label>
+                <label htmlFor="report-type" className="block font-medium text-text-secondary">Report Type</label>
                 <select
+                  id="report-type"
                   value={reportType}
                   onChange={(e) => setReportType(e.target.value as any)}
                   className="mt-1 w-full rounded-control border border-border bg-sunken px-3 py-1.5 text-text-primary"

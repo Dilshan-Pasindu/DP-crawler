@@ -307,5 +307,6 @@ export const GitImpactRequestSchema = z.object({
     .max(120)
     .regex(SAFE_GIT_REF_REGEX, "Invalid git headRef")
     .optional(),
+  pullRequestNumber: z.number().int().positive().max(1_000_000_000).optional(),
   includeUncommitted: z.boolean().optional(),
 });
