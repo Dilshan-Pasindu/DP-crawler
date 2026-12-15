@@ -11,6 +11,7 @@
   },
   "files": [
     "dist",
+    "dashboard/dist",
     "README.md"
   ],
   "exports": {
@@ -24,6 +25,8 @@
   },
   "scripts": {
     "build": "tsdown",
+    "build:all": "tsdown && npm --prefix dashboard run build",
+    "start": "node dist/cli.js serve",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
