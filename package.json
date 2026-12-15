@@ -3,7 +3,6 @@
   "version": "0.1.0",
   "description": "A safety-first, cross-platform UI crawler that discovers interactive elements, explores application behaviour, and produces evidence-backed diagnostic reports.",
   "license": "MIT",
-  "private": true,
   "type": "module",
   "packageManager": "pnpm@10.10.0",
   "engines": {
