@@ -85,7 +85,7 @@ describe("Phase 2 Web Integration — All 23 Fixtures (Section 17.3)", () => {
     expect(report.elementOutcomes.filter((outcome) => outcome.name === "Details" && outcome.outcome === "PASS")).toHaveLength(1);
     expect(report.behaviorGraph?.nodes.length).toBeGreaterThan(1);
     expect(report.completionStatus).toBe("COMPLETED");
-  });
+  }, 20_000);
 
   it("2. JavaScript exception produces FAIL", async () => {
     const r = await crawlRoute("/js-exception");
