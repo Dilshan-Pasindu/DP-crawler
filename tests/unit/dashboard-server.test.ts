@@ -44,21 +44,25 @@ describe("DP Crawler Dashboard Backend API", () => {
   it("exposes health, system status, and truthful capability matrix", async () => {
     const { app } = await createDashboardServer({ dataDir: createTempDir() });
 
-    const health = await app.inject({ method: "GET", url: "/api/health" });
-    expect(health.statusCode).toBe(200);
-    expect(health.json().success).toBe(true);
-    expect(health.json().data.status).toBe("ok");
+    try {
+      const health = await app.inject({ method: "GET", url: "/api/health" });
+      expect(health.statusCode).toBe(200);
+      expect(health.json().success).toBe(true);
+      expect(health.json().data.status).toBe("ok");
 
-    const caps = await app.inject({ method: "GET", url: "/api/capabilities" });
-    expect(caps.statusCode).toBe(200);
-    const adapters = caps.json().data.adapters;
-    expect(Array.isArray(adapters)).toBe(true);
-    const web = adapters.find((a: any) => a.adapter === "cdp");
-    expect(web.capabilities.screenshots.state).toBe("supported");
-    expect(web.capabilities.pauseResume.state).toBe("unsupported");
-
-    await app.close();
-  });
+      const caps = await app.inject({ method: "GET", url: "/api/capabilities" });
+      expect(caps.statusCode).toBe(200);
+      const adapters = caps.json().data.adapters;
+      expect(Array.isArray(adapters)).toBe(true);
+      const web = adapters.find((a: any) => a.adapter === "cdp");
+      expect(web.capabilities.screenshots.state).toBe("supported");
+      expect(web.capabilities.pauseResume.state).toBe("unsupported");
+    } finally {
+      await app.close();
+    }
+    // Availability probes launch real Windows UIA/JAB helpers. Each handshake
+    // can take up to 10 seconds, followed by bounded helper shutdown.
+  }, 45_000);
 
   it("supports project CRUD and validates invalid payloads", async () => {
     const { app } = await createDashboardServer({ dataDir: createTempDir() });

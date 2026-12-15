@@ -9,10 +9,16 @@
   "engines": {
     "node": ">=24.0.0"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Dilshan-Pasindu/DP-crawler.git"
+  },
   "files": [
     "dist",
     "dashboard/dist",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "!**/*.map"
   ],
   "exports": {
     ".": {
@@ -24,6 +30,7 @@
     "dpcrawl": "./dist/cli.js"
   },
   "scripts": {
+    "prepublishOnly": "pnpm check && pnpm build:all",
     "build": "tsdown",
     "build:all": "tsdown && npm --prefix dashboard run build",
     "start": "node dist/cli.js serve",
