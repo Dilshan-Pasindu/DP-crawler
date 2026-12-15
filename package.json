@@ -3,16 +3,21 @@
   "version": "0.1.0",
   "description": "A safety-first, cross-platform UI crawler that discovers interactive elements, explores application behaviour, and produces evidence-backed diagnostic reports.",
   "license": "MIT",
-  "private": true,
   "type": "module",
   "packageManager": "pnpm@10.10.0",
   "engines": {
     "node": ">=24.0.0"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Dilshan-Pasindu/DP-crawler.git"
+  },
   "files": [
     "dist",
     "dashboard/dist",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "!**/*.map"
   ],
   "exports": {
     ".": {
@@ -21,9 +26,10 @@
     }
   },
   "bin": {
-    "dpcrawl": "./dist/cli.js"
+    "dpcrawl": "dist/cli.js"
   },
   "scripts": {
+    "prepublishOnly": "pnpm check && pnpm build:all",
     "build": "tsdown",
     "build:all": "tsdown && npm --prefix dashboard run build",
     "start": "node dist/cli.js serve",
