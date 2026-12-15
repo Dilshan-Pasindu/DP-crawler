@@ -27,7 +27,7 @@
     }
   },
   "bin": {
-    "dpcrawl": "./dist/cli.js"
+    "dpcrawl": "dist/cli.js"
   },
   "scripts": {
     "prepublishOnly": "pnpm check && pnpm build:all",
