@@ -125,6 +125,7 @@ export function SettingsPage() {
   return (
     <div className="space-y-6">
       <PageHeader title={<> Settings & Capabilities </>} description={<> Configure appearance, density, and inspect the verified adapter capability matrix. </>} />
+      <img src="/brand/banner.svg" alt="DP Crawler — safety-first UI exploration and evidence-backed diagnostics" width={1200} height={320} className="h-auto w-full max-w-4xl rounded-card" />
 
       {/* Appearance & Density */}
       <div className="grid gap-4 sm:grid-cols-2">

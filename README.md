@@ -1,5 +1,7 @@
 # DP Crawler
 
+![DP Crawler — safety-first UI exploration and evidence-backed diagnostics](dashboard/public/brand/banner.svg)
+
 **Controlled UI exploration and evidence-backed diagnostics for web and desktop applications.**
 
 DP Crawler discovers interactive controls, exercises them within a configured scope, and records what happened. Use the dashboard to watch a run and review its findings, or use the `dpcrawl` CLI for scripted checks and offline reports.

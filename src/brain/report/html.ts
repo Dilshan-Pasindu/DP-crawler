@@ -1,6 +1,7 @@
 import escapeHtml from "escape-html";
 import type { CrawlReport, ElementOutcomeRecord, Finding } from "../../model/index.js";
 import { normalizeFinding } from "../diagnosis.js";
+import { BRAND_ICON_DATA_URL } from "./brand.js";
 
 function renderFindingRow(finding: Finding): string {
   const normalized = normalizeFinding(finding);
@@ -126,9 +127,12 @@ export function renderHtmlReport(report: CrawlReport): string {
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:;">
   <title>DP Crawler Report — ${escapeHtml(report.targetId)}</title>
+  <link rel="icon" type="image/png" href="${BRAND_ICON_DATA_URL}">
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; margin: 2rem; line-height: 1.5; color: #1f2937; background: #f9fafb; }
     h1, h2 { color: #111827; }
+    h1 { display: flex; align-items: center; gap: 0.75rem; }
+    .brand-icon { width: 48px; height: 48px; border-radius: 8px; flex-shrink: 0; }
     .meta, .grid { display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); margin-bottom: 1.5rem; }
     .card { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 0.9rem 1rem; margin-bottom: 0.75rem; }
     .badge { display: inline-block; padding: 0.1rem 0.45rem; border-radius: 4px; font-size: 0.78rem; font-weight: 600; background: #e5e7eb; }
@@ -142,7 +146,7 @@ export function renderHtmlReport(report: CrawlReport): string {
   </style>
 </head>
 <body>
-  <h1>DP Crawler Diagnostic Report</h1>
+  <h1><img class="brand-icon" src="${BRAND_ICON_DATA_URL}" alt="" width="48" height="48">DP Crawler Diagnostic Report</h1>
   <div class="meta">
     <div class="card"><strong>Target:</strong><br>${escapeHtml(report.targetId)} (${escapeHtml(report.platform)})</div>
     <div class="card"><strong>Adapter:</strong><br>${escapeHtml(report.adapter.kind)} v${escapeHtml(report.adapter.version)}</div>

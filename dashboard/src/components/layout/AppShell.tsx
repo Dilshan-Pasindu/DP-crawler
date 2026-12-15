@@ -1,9 +1,9 @@
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
+import { BrandMark } from "@/components/common/BrandMark";
 import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Activity,
   ChevronLeft,
   ChevronRight,
   FileText,
@@ -354,9 +354,9 @@ export function AppShell() {
           mobileOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
         )}
       >
-        <div className="flex h-14 items-center justify-between border-b border-border-subtle px-3">
-          <Link to="/" className="flex items-center gap-2 font-semibold text-text-primary">
-            <Activity className="h-5 w-5 shrink-0 text-accent" aria-hidden="true" />
+        <div className={cn("flex h-14 items-center justify-between border-b border-border-subtle", collapsed ? "px-1" : "px-3")}>
+          <Link to="/" aria-label="DP Crawler home" className="flex items-center gap-2 font-semibold text-text-primary">
+            <BrandMark className={collapsed ? "h-6 w-6" : undefined} />
             {!collapsed ? <span className="text-sm tracking-tight">DP Crawler <span className="ml-1 rounded border border-border px-1 py-0.5 font-mono text-[10px] text-text-muted">V5</span></span> : null}
           </Link>
           <button
@@ -482,7 +482,8 @@ export function AppShell() {
               <Menu className="h-4 w-4" />
             </button>
             <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-text-secondary">
-              <Link to="/" className="hover:text-text-primary font-medium">
+              <Link to="/" className="flex items-center gap-2 hover:text-text-primary font-medium">
+                <BrandMark className="h-6 w-6" />
                 DP Crawler
               </Link>
 
