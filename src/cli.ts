@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { Option, Command } from "commander";
 import { pino } from "pino";
 import { createDefaultRegistry, type AdapterRegistry } from "./adapters/registry.js";
@@ -276,6 +276,40 @@ export function createCli(registry: AdapterRegistry = createDefaultRegistry()): 
       process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
       if (res.adapters.some((a) => !a.available)) process.exitCode = 1;
     });
+
+  program
+    .command("serve")
+    .description("Start the dashboard API, UI and local worker with one command")
+    .option("--host <host>", "Interface to listen on", process.env.DPCRAWL_API_HOST ?? "127.0.0.1")
+    .option("--port <port>", "Port to listen on", process.env.DPCRAWL_API_PORT ?? "4170")
+    .option("--data-dir <dir>", "Directory for dashboard data and crawl output")
+    .option("--ui-dir <dir>", "Directory containing the built dashboard (defaults to the bundled UI)")
+    .option("--no-open", "Do not open the dashboard in a browser")
+    .option("--no-worker", "Do not start the local worker")
+    .action(
+      async (opts: { host: string; port: string; dataDir?: string; uiDir?: string; open: boolean; worker: boolean }) => {
+        const port = Number(opts.port);
+        if (!Number.isInteger(port) || port < 0 || port > 65535) {
+          throw new Error(`Invalid --port "${opts.port}".`);
+        }
+        // Match `pnpm api:dev`, which loads .env; existing environment variables win.
+        if (existsSync(".env")) process.loadEnvFile(".env");
+        const { runServeCommand } = await import("./commands/serve.js");
+        const handle = await runServeCommand({
+          host: opts.host,
+          port,
+          open: opts.open,
+          worker: opts.worker,
+          ...(opts.dataDir !== undefined ? { dataDir: opts.dataDir } : {}),
+          ...(opts.uiDir !== undefined ? { uiDir: opts.uiDir } : {}),
+        });
+        const shutdown = () => {
+          void handle.close().finally(() => process.exit(0));
+        };
+        process.once("SIGINT", shutdown);
+        process.once("SIGTERM", shutdown);
+      },
+    );
 
   program
     .command("report")
